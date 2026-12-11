@@ -68,12 +68,14 @@ func test_year_tick() -> void:
 
 func test_log_keeps_last_ten() -> void:
 	var life := _new_life()
+	var rng := _rng(11)
 	for i in range(30):
-		life.advance_year(_rng(11 + i))
 		if life.dead:
 			break
-	check(life.log_lines.size() <= 10, "log keeps only the last 10 lines")
-	check(life.recent_log(10).size() <= 10, "recent_log returns at most 10 lines")
+		life.advance_year(rng)
+	check(not life.dead, "the test life survives 30 years")
+	check(life.log_lines.size() == 10, "log keeps only the last 10 lines")
+	check(life.recent_log(10).size() == 10, "recent_log returns 10 lines")
 
 func test_stat_clamps() -> void:
 	var life := _new_life()
