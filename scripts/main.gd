@@ -1,11 +1,14 @@
 extends Node2D
-## The game: builds the town, the player, the camera and the HUD, and runs
-## the year clock.
+## The game: builds the town, the player, the camera, the HUD and the door
+## panels, and runs the year clock.
 
 const WorldScene = preload("res://scenes/world.tscn")
 const PlayerScene = preload("res://scenes/player.tscn")
 const HudScript = preload("res://scripts/ui/hud.gd")
 const TouchScript = preload("res://scripts/ui/touch_controls.gd")
+const DoorPanelScript = preload("res://scripts/ui/door_panel.gd")
+const DoorScreensScript = preload("res://scripts/ui/door_screens.gd")
+const DeathScreenScript = preload("res://scripts/ui/death_screen.gd")
 
 const YEAR_SECONDS := 45.0
 
@@ -14,6 +17,9 @@ var player: Node2D
 var camera: Camera2D
 var hud: CanvasLayer
 var controls: Control
+var door_panel: CanvasLayer
+var screens: RefCounted
+var death_screen: CanvasLayer
 
 var _year_timer := 0.0
 var _near_name := ""
@@ -58,6 +64,20 @@ func _ready() -> void:
 	hud.refresh(GameState.life)
 	GameState.state_changed.connect(_on_state_changed)
 
+	door_panel = DoorPanelScript.new()
+	door_panel.name = "DoorPanel"
+	add_child(door_panel)
+	door_panel.closed.connect(_on_panel_closed)
+	screens = DoorScreensScript.new(door_panel, GameState.life, _on_life_changed)
+
+	death_screen = DeathScreenScript.new()
+	death_screen.name = "DeathScreen"
+	add_child(death_screen)
+	death_screen.new_life_pressed.connect(_on_new_life)
+
+	if GameState.life.dead:
+		_show_death()
+
 func _process(delta: float) -> void:
 	player.input_vector = controls.get_vector()
 	_year_timer += delta
@@ -78,14 +98,26 @@ func _update_prompt() -> void:
 		hud.set_prompt("%s - tap the door" % name_text)
 
 func _on_next_year() -> void:
+	if GameState.life.dead:
+		return
 	var info: Dictionary = GameState.next_year()
-	hud.show_birthday(GameState.life.age)
-	hud.show_message("", str(info.get("line", "")), 4.0)
+	hud.refresh(GameState.life)
+	if GameState.life.dead:
+		_show_death()
+		return
+	get_tree().paused = true
+	screens.show_summary(info)
 
 func _on_state_changed() -> void:
 	hud.refresh(GameState.life)
 
+func _on_life_changed() -> void:
+	GameState.save_game()
+	hud.refresh(GameState.life)
+
 func _open_life() -> void:
+	if door_panel.is_open():
+		return
 	get_tree().paused = true
 	hud.open_life(GameState.life)
 
@@ -93,8 +125,28 @@ func _on_life_closed() -> void:
 	get_tree().paused = false
 	GameState.save_game()
 
+func _on_panel_closed() -> void:
+	get_tree().paused = false
+	GameState.save_game()
+	hud.refresh(GameState.life)
+
+func _open_door(building_name: String) -> void:
+	get_tree().paused = true
+	_near_name = ""
+	hud.set_prompt("")
+	screens.open(building_name)
+
+func _show_death() -> void:
+	get_tree().paused = true
+	death_screen.show_death(GameState.life)
+
+func _on_new_life() -> void:
+	GameState.delete_save()
+	get_tree().paused = false
+	get_tree().change_scene_to_file("res://scenes/title.tscn")
+
 func _on_tapped(screen_pos: Vector2) -> void:
-	if get_tree().paused:
+	if get_tree().paused or door_panel.is_open() or hud.is_life_open():
 		return
 	var world_pos: Vector2 = get_viewport().get_canvas_transform().affine_inverse() * screen_pos
 	var found: Dictionary = world.nearest_door(world_pos, 76.0)
@@ -103,4 +155,4 @@ func _on_tapped(screen_pos: Vector2) -> void:
 	var door_pos: Vector2 = world.door_position(found)
 	if player.position.distance_to(door_pos) > 170.0:
 		return
-	hud.show_message(str(found["name"]), str(found["message"]), 4.0)
+	_open_door(str(found["name"]))

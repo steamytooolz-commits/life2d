@@ -48,7 +48,7 @@ func _build() -> void:
 	title.offset_bottom = 200
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
-	var subtitle := _label(self, "A small life in a small town.", 16, Color("9aa3b0"))
+	var subtitle := _label(self, "A small life in a small town.", 17, Color("9aa3b0"))
 	subtitle.anchor_left = 0.0
 	subtitle.anchor_right = 1.0
 	subtitle.offset_top = 208
@@ -65,7 +65,7 @@ func _build() -> void:
 	_style_button(new_button, Color("2f6d4a"))
 	new_button.pressed.connect(_open_form)
 
-	var hint := _label(self, "Piece 1: born at age 8 in this town.", 13, Color("7f8a99"))
+	var hint := _label(self, "Born at age 8. Grow up, work, and grow old.", 16, Color("7f8a99"))
 	hint.anchor_left = 0.0
 	hint.anchor_right = 1.0
 	hint.offset_top = 600
@@ -86,14 +86,14 @@ func _build_form() -> void:
 	_form.add_child(dim)
 
 	var panel := PanelContainer.new()
-	panel.anchor_left = 0.5
-	panel.anchor_right = 0.5
-	panel.anchor_top = 0.5
-	panel.anchor_bottom = 0.5
-	panel.offset_left = -238
-	panel.offset_right = 238
-	panel.offset_top = -320
-	panel.offset_bottom = 320
+	panel.anchor_left = 0.0
+	panel.anchor_right = 1.0
+	panel.anchor_top = 0.0
+	panel.anchor_bottom = 1.0
+	panel.offset_left = 10
+	panel.offset_right = -10
+	panel.offset_top = 18
+	panel.offset_bottom = -18
 	var style := StyleBoxFlat.new()
 	style.bg_color = CARD_COLOR
 	style.border_color = Color("3d4b5c")
@@ -107,25 +107,25 @@ func _build_form() -> void:
 	column.add_theme_constant_override("separation", 10)
 	panel.add_child(column)
 
-	_label(column, "New life", 26, Color("f6e7c8"))
-	_label(column, "First name", 13, Color("8d99a8"))
+	_label(column, "New life", 24, Color("f6e7c8"))
+	_label(column, "First name", 16, Color("8d99a8"))
 
 	_name_edit = LineEdit.new()
 	_name_edit.placeholder_text = "Alex"
 	_name_edit.max_length = 16
-	_name_edit.custom_minimum_size = Vector2(0, 52)
-	_name_edit.add_theme_font_size_override("font_size", 19)
+	_name_edit.custom_minimum_size = Vector2(0, 50)
+	_name_edit.add_theme_font_size_override("font_size", 18)
 	column.add_child(_name_edit)
 
-	_label(column, "Family background", 13, Color("8d99a8"))
+	_label(column, "Family background", 16, Color("8d99a8"))
 	for background_name in Backgrounds.ORDER:
 		var data: Dictionary = Backgrounds.get_data(background_name)
 		var button := Button.new()
 		button.text = "%s  -  $%d to start\n%s" % [background_name, int(data["money"]), _bonus_text(background_name)]
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		button.custom_minimum_size = Vector2(0, 62)
-		button.add_theme_font_size_override("font_size", 14)
+		button.custom_minimum_size = Vector2(0, 70)
+		button.add_theme_font_size_override("font_size", 16)
 		button.pressed.connect(_choose_background.bind(background_name))
 		column.add_child(button)
 		_bg_buttons[background_name] = button
@@ -136,7 +136,7 @@ func _build_form() -> void:
 
 	var start := Button.new()
 	start.text = "Start life"
-	start.custom_minimum_size = Vector2(0, 54)
+	start.custom_minimum_size = Vector2(0, 50)
 	_style_button(start, Color("2f6d4a"))
 	start.add_theme_font_size_override("font_size", 19)
 	start.pressed.connect(_start_game)

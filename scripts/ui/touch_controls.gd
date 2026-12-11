@@ -4,14 +4,14 @@ extends Control
 
 signal tapped(screen_pos: Vector2)
 
-const JOY_RADIUS := 62.0
-const JOY_KNOB := 26.0
-const DRAG_RADIUS := 55.0
+const JOY_RADIUS := 54.0
+const JOY_KNOB := 22.0
+const DRAG_RADIUS := 48.0
 const TAP_MAX_MOVE := 14.0
 const TAP_MAX_TIME_MS := 400
 
 var _vector := Vector2.ZERO
-var _joy_center := Vector2(92, 856)
+var _joy_center := Vector2(76, 556)
 var _joy_active := false
 var _drag_active := false
 var _drag_origin := Vector2.ZERO
@@ -22,7 +22,10 @@ var _press_moved := 0.0
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_joy_center = Vector2(92.0, size.y - 104.0)
+	_joy_center = _get_joy_center()
+
+func _get_joy_center() -> Vector2:
+	return Vector2(76.0, size.y - 86.0)
 
 func get_vector() -> Vector2:
 	return _vector
@@ -40,10 +43,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		_update(event.position)
 
 func _press(pos: Vector2) -> void:
+	_joy_center = _get_joy_center()
 	_press_origin = pos
 	_press_time = Time.get_ticks_msec()
 	_press_moved = 0.0
-	if pos.distance_to(_joy_center) < 130.0:
+	if pos.distance_to(_joy_center) < 116.0:
 		_joy_active = true
 		_drag_active = false
 		_update(pos)
@@ -77,10 +81,10 @@ func _release(pos: Vector2) -> void:
 	queue_redraw()
 
 func _draw() -> void:
-	_joy_center = Vector2(92.0, size.y - 104.0)
+	_joy_center = _get_joy_center()
 	draw_circle(_joy_center, JOY_RADIUS, Color(0.10, 0.13, 0.18, 0.30))
 	draw_circle(_joy_center, JOY_RADIUS, Color(0.85, 0.90, 1.0, 0.25))
 	draw_circle(_joy_center, JOY_RADIUS - 3.0, Color(0.10, 0.13, 0.18, 0.30))
 	var knob := _joy_center + _vector.limit_length(1.0) * (JOY_RADIUS - JOY_KNOB + 6.0)
 	draw_circle(knob, JOY_KNOB, Color(0.78, 0.84, 0.92, 0.75))
-	draw_circle(knob, JOY_KNOB - 5.0, Color(0.92, 0.95, 1.0, 0.9))
+	draw_circle(knob, JOY_KNOB - 4.0, Color(0.92, 0.95, 1.0, 0.9))
