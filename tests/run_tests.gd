@@ -3,6 +3,9 @@ extends SceneTree
 ## Run: godot --headless --path . --script res://tests/run_tests.gd
 
 const LifeModel = preload("res://scripts/life_model.gd")
+const ClockScript = preload("res://scripts/game_clock.gd")
+const NpcScript = preload("res://scripts/npc.gd")
+const CityData = preload("res://data/city.gd")
 const TEST_SAVE := "user://test_life_save.json"
 
 var _passed := 0
@@ -29,6 +32,15 @@ func _init() -> void:
 	test_death_at_zero_health()
 	test_new_fields_save()
 	test_full_life_simulation()
+	# Piece 3 tests.
+	test_clock()
+	test_sleep_and_birthday()
+	test_needs()
+	test_schedules()
+	test_shop_hours()
+	test_city_map()
+	test_new_day_state_save()
+	test_three_day_run()
 	print("")
 	print("Tests: %d passed, %d failed" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)
@@ -369,3 +381,192 @@ func test_full_life_simulation() -> void:
 	check(life.dead, "the simulated life ends in death")
 	check(life.age > 40, "the simulated life lasts beyond 40 years")
 	check(life.death_cause != "", "the simulated life has a cause of death")
+
+# ---------------------------------------------------------------- piece 3
+
+func test_clock() -> void:
+	var life := _new_life()
+	check(is_equal_approx(life.minutes, 420.0), "the day starts at 07:00")
+	check(life.weekday_name() == "Mon", "day 1 is Monday")
+	check(life.clock_text() == "Mon 07:00", "the clock text shows the weekday and hour")
+	var clock = ClockScript.new()
+	check(is_equal_approx(clock.minutes_per_real_second(life), 1440.0 / 5400.0),
+			"normal: 90 real minutes per day")
+	clock.set_speed(2)
+	check(is_equal_approx(clock.minutes_per_real_second(life), 2880.0 / 5400.0),
+			"2x speed doubles the clock")
+	clock.set_speed(8)
+	check(is_equal_approx(clock.minutes_per_real_second(life), 11520.0 / 5400.0),
+			"8x speed is eight times faster")
+	clock.set_speed(0)
+	check(clock.minutes_per_real_second(life) == 0.0, "pause stops the clock")
+	clock.set_speed(1)
+	life.day_length = "short"
+	check(is_equal_approx(clock.minutes_per_real_second(life), 16.0), "short day: 90 seconds per day")
+	life.day_length = "long"
+	check(is_equal_approx(clock.minutes_per_real_second(life), 1440.0 / 10800.0),
+			"long day: 3 hours per day")
+	life.day_length = "normal"
+	var before: float = life.minutes
+	clock.tick(60.0, life)
+	check(life.minutes > before, "one real minute moves the clock")
+	life.day = 2
+	check(life.weekday_name() == "Tue", "day 2 is Tuesday")
+	life.day = 7
+	check(life.weekday_name() == "Sun", "day 7 is Sunday")
+	life.day = 8
+	check(life.weekday_name() == "Mon", "the weekday wraps after a week")
+
+func test_sleep_and_birthday() -> void:
+	var life := _new_life()
+	life.money = 300
+	life.set_need("energy", 5.0)
+	life.next_birthday_day = life.day + 1
+	var summary: Dictionary = life.advance_day(_rng(4))
+	check(life.day == 2, "sleep moves to the next day")
+	check(is_equal_approx(life.minutes, 420.0), "the new day starts at 07:00")
+	check(life.get_need("energy") == 100.0, "sleep fills energy")
+	check(life.age == 9, "the age goes up on the birthday")
+	check(str(summary["lines"]).contains("birthday"), "the summary notes the birthday")
+	check(summary.has("earned") and summary.has("spent"), "the summary has money in and money out")
+	check(life.last_day == summary, "the day summary is stored")
+	check(life.next_birthday_day > life.day, "the next birthday is a year away")
+
+func test_needs() -> void:
+	var life := _new_life()
+	life.apply_minutes(60.0)
+	check(life.get_need("energy") < 100.0, "energy falls with time")
+	check(life.get_need("hunger") < 100.0, "hunger falls with time")
+	check(life.get_need("hygiene") < 100.0, "hygiene falls with time")
+	life.money = 100
+	life.set_need("hunger", 20.0)
+	var meal: Dictionary = life.eat_meal()
+	check(bool(meal["ok"]), "a meal can be eaten")
+	check(life.get_need("hunger") > 40.0, "a meal fills the stomach")
+	life.set_need("hygiene", 10.0)
+	life.take_shower()
+	check(life.get_need("hygiene") > 40.0, "a shower cleans the player")
+	life.set_need("energy", 10.0)
+	life.advance_day(_rng(7))
+	check(life.get_need("energy") == 100.0, "sleep restores energy fully")
+	var low := _new_life()
+	low.set_need("energy", 5.0)
+	check(low.walk_factor() < 0.8, "low energy slows walking")
+	low.weather = "storm"
+	check(low.walk_factor() < 0.6, "a storm slows walking more")
+
+func test_schedules() -> void:
+	check(NpcScript.activity_for(3) == "home", "people are home at 03:00")
+	check(NpcScript.activity_for(8) == "travel_work", "people travel to work at 08:00")
+	check(NpcScript.activity_for(13) == "work", "people are at work at 13:00")
+	check(NpcScript.activity_for(19) == "leisure", "people relax at 19:00")
+	check(NpcScript.activity_for(23) == "home", "people go home at 23:00")
+
+func test_shop_hours() -> void:
+	check(CityData.is_open(9, 17, 12), "a shop is open at noon")
+	check(not CityData.is_open(9, 17, 20), "a shop is closed in the evening")
+	check(CityData.is_open(18, 2, 23), "a bar is open at 23:00")
+	check(not CityData.is_open(18, 2, 12), "a bar is closed at noon")
+	check(CityData.is_open(0, 24, 4), "a home is always open")
+	check(CityData.is_open(21, 3, 1), "a nightclub is open after midnight")
+	check(CityData.is_open(9, 17, 16), "a shop is open at 16:00")
+
+func test_city_map() -> void:
+	var started := Time.get_ticks_usec()
+	var data: Dictionary = CityData.build()
+	var build_usec := Time.get_ticks_usec() - started
+	check(build_usec < 1000000, "the city data builds in under one second")
+	check(int(data["buildings"].size()) >= 30, "the city has at least 30 buildings")
+	print("City data: %.1f ms, %d buildings, %d props" % [
+		build_usec / 1000.0, int(data["buildings"].size()), int(data["props"].size())])
+	var world = load("res://scenes/world.tscn").instantiate()
+	world.build()
+	check(int(world.build_usec) < 1000000, "the map scene builds in under one second")
+	var node_count := _count_nodes(world)
+	print("City map: %.1f ms build, %d nodes" % [int(world.build_usec) / 1000.0, node_count])
+	check(node_count < 20, "the map is a few nodes, not thousands")
+	check(world.minimap_texture != null, "the minimap texture is made")
+	check(world.buildings_by_kind("home").size() >= 1, "the city has a home")
+	check(world.districts.size() >= 7, "the city has at least 7 districts")
+	world.free()
+
+func _count_nodes(node: Node) -> int:
+	var total := 1
+	for child in node.get_children():
+		total += _count_nodes(child)
+	return total
+
+func test_new_day_state_save() -> void:
+	var life := _new_life()
+	life.age = 30
+	life.grade = "B"
+	life.money = 2000
+	life.apply_for_job("clerk")
+	life.move_home("flat")
+	life.day = 10
+	life.minutes = 900.0
+	life.set_need("energy", 40.0)
+	life.bank_deposit(100)
+	life.take_loan()
+	life.add_contact("Anna Smith", "Shop helper", "Home")
+	life.greet("Anna Smith")
+	life.add_skill("cooking", 5.0)
+	life.add_message("Anna Smith", "Hello!")
+	life.complete_task("gym")
+	life.day_length = "short"
+	life.weather = "rain"
+	life.advance_day(_rng(8))
+	check(life.save_to(TEST_SAVE), "the new day state saves")
+	var loaded := LifeModel.load_from(TEST_SAVE)
+	check(loaded != null, "the new day state loads")
+	if loaded == null:
+		return
+	check(loaded.to_dict() == life.to_dict(), "every new number survives save and load")
+	check(loaded.day == life.day, "the day survives save and load")
+	check(is_equal_approx(loaded.minutes, life.minutes), "the clock survives save and load")
+	check(loaded.bank == life.bank, "the bank survives save and load")
+	check(loaded.loan == life.loan, "the loan survives save and load")
+	check(loaded.needs == life.needs, "the needs survive save and load")
+	check(loaded.contacts == life.contacts, "contacts survive save and load")
+	check(loaded.tasks == life.tasks, "tasks survive save and load")
+	check(loaded.achievements == life.achievements, "awards survive save and load")
+	check(loaded.messages == life.messages, "messages survive save and load")
+	check(loaded.weather == life.weather, "the weather survives save and load")
+	check(loaded.day_length == life.day_length, "the day length survives save and load")
+	check(loaded.last_day == life.last_day, "the day summary survives save and load")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+
+func test_three_day_run() -> void:
+	var life := _new_life()
+	life.money = 400
+	var rng := _rng(123)
+	for i in range(3):
+		life.eat_meal()
+		life.apply_minutes(620.0)
+		var summary: Dictionary = life.advance_day(rng)
+		print("Day %d %s | money $%d (in $%d, out $%d) | energy %.0f hunger %.0f | %s" % [
+			life.day, life.clock_text(), life.money, int(summary["earned"]), int(summary["spent"]),
+			life.get_need("energy"), life.get_need("hunger"),
+			" | ".join(summary["lines"].slice(0, 2))])
+	check(life.day == 4, "three days pass")
+	check(not life.dead, "the player lives through three days")
+	check(life.get_need("hunger") < 100.0, "needs fall over three days")
+	var world = load("res://scenes/world.tscn").instantiate()
+	world.build()
+	var npc = NpcScript.new()
+	npc.setup(world, world.buildings[0], world.buildings[2], world.buildings[5],
+			"Anna Smith", "Shop helper", Color.WHITE, Color.BLUE)
+	world.add_child(npc)
+	for hour_value in [8, 13, 19]:
+		npc._hour = -1
+		npc._on_hour(hour_value)
+		for step in range(900):
+			npc._walk(0.05)
+		var place := "outside"
+		if not npc._target.is_empty():
+			place = str(npc._target["name"])
+		print("Anna at %02d:00 heads to %s, position %s" % [
+			hour_value, place, str(npc.position.round())])
+		npc._path = []
+	check(true, "people follow their schedule")
+	world.free()

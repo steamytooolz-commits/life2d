@@ -1,0 +1,293 @@
+extends CanvasLayer
+## The phone: stats, money, bag, people, calendar, tasks, awards and settings.
+
+signal closed
+signal settings_changed
+signal save_requested
+
+const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "Settings"]
+
+var life: RefCounted
+var _root: Control
+var _content: VBoxContainer
+var _tab := "Life"
+var _notice := ""
+var _tab_buttons := {}
+
+func _ready() -> void:
+	layer = 25
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	visible = false
+	_build()
+
+func open(life_model: RefCounted) -> void:
+	life = life_model
+	_tab = "Life"
+	_select("Life")
+	visible = true
+
+func close() -> void:
+	visible = false
+	closed.emit()
+
+func _build() -> void:
+	_root = Control.new()
+	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_root)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.06, 0.75)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(dim)
+
+	var card := PanelContainer.new()
+	card.anchor_left = 0.5
+	card.anchor_right = 0.5
+	card.anchor_top = 0.5
+	card.anchor_bottom = 0.5
+	card.offset_left = -272
+	card.offset_right = 272
+	card.offset_top = -146
+	card.offset_bottom = 146
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("1b2430")
+	style.border_color = Color("3d4b5c")
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(12)
+	style.set_content_margin_all(8)
+	card.add_theme_stylebox_override("panel", style)
+	_root.add_child(card)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	card.add_child(row)
+
+	var tabs := VBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 3)
+	tabs.custom_minimum_size = Vector2(112, 0)
+	row.add_child(tabs)
+
+	for tab_name in TABS:
+		var button := Button.new()
+		button.text = tab_name
+		button.custom_minimum_size = Vector2(0, 26)
+		button.add_theme_font_size_override("font_size", 16)
+		_style(button, Color("2b333d"))
+		button.pressed.connect(func() -> void: _select(tab_name))
+		tabs.add_child(button)
+		_tab_buttons[tab_name] = button
+
+	var right := VBoxContainer.new()
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.add_theme_constant_override("separation", 4)
+	row.add_child(right)
+
+	var header := HBoxContainer.new()
+	right.add_child(header)
+	var title := _label(header, "Phone", 20, Color("f6e7c8"))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var close_button := Button.new()
+	close_button.text = "Back"
+	close_button.custom_minimum_size = Vector2(60, 28)
+	close_button.add_theme_font_size_override("font_size", 16)
+	_style(close_button, Color("2b333d"))
+	close_button.pressed.connect(close)
+	header.add_child(close_button)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	right.add_child(scroll)
+	_content = VBoxContainer.new()
+	_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_content.add_theme_constant_override("separation", 4)
+	scroll.add_child(_content)
+
+func _select(tab_name: String) -> void:
+	_tab = tab_name
+	for key in _tab_buttons:
+		_style(_tab_buttons[key], Color("2f6d4a") if key == tab_name else Color("2b333d"))
+	for child in _content.get_children():
+		_content.remove_child(child)
+		child.queue_free()
+	match tab_name:
+		"Life":
+			_show_life()
+		"Stats":
+			_show_stats()
+		"Money":
+			_show_money()
+		"Bag":
+			_show_bag()
+		"People":
+			_show_people()
+		"Calendar":
+			_show_calendar()
+		"Tasks":
+			_show_tasks()
+		"Awards":
+			_show_awards()
+		"Settings":
+			_show_settings()
+
+func _show_life() -> void:
+	var columns := HBoxContainer.new()
+	columns.add_theme_constant_override("separation", 10)
+	_content.add_child(columns)
+	var left := VBoxContainer.new()
+	left.custom_minimum_size = Vector2(210, 0)
+	left.add_theme_constant_override("separation", 3)
+	columns.add_child(left)
+	_row(left, "Name", life.first_name)
+	_row(left, "Age", "%d" % life.age)
+	_row(left, "Family", life.family)
+	_row(left, "Job", life.job)
+	_row(left, "Home", life.home)
+	_row(left, "Grade", life.grade)
+	_row(left, "Day", "%d (%s)" % [life.day, life.weekday_name()])
+	var right := VBoxContainer.new()
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.add_theme_constant_override("separation", 2)
+	columns.add_child(right)
+	_label(right, "Life log", 16, Color("8d99a8"))
+	for line in life.recent_log(10):
+		var item := _label(right, "- " + line, 16, Color("c9d1db"))
+		item.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+
+func _show_stats() -> void:
+	for key in ["health", "happiness", "smarts", "looks", "fitness"]:
+		_row(_content, str(key).capitalize(), "%d" % int(life.get_stat(key)))
+	for key in ["energy", "hunger", "hygiene", "fun"]:
+		_row(_content, str(key).capitalize(), "%d" % int(life.get_need(key)))
+	_label(_content, "Skills", 16, Color("8d99a8"))
+	for key in ["cooking", "driving", "fitness", "charm"]:
+		_row(_content, str(key).capitalize(), "%d" % int(life.get_skill(key)))
+
+func _show_money() -> void:
+	_row(_content, "Wallet", _money_text(life.money))
+	_row(_content, "Bank", _money_text(life.bank))
+	_row(_content, "Loan", _money_text(life.loan))
+	_row(_content, "Job", life.job)
+	_row(_content, "Pay each year", _money_text(life.salary))
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 4)
+	_content.add_child(actions)
+	var wide := Control.SIZE_EXPAND_FILL
+	_button(actions, "Deposit $100", func() -> void: _bank(life.bank_deposit(100)), Color("2b333d"))
+	_button(actions, "Take $100", func() -> void: _bank(life.bank_withdraw(100)), Color("2b333d"))
+	_button(actions, "Loan $2000", func() -> void: _bank(life.take_loan()), Color("33506b"))
+	_button(actions, "Pay $100", func() -> void: _bank(life.repay_loan(100)), Color("33506b"))
+	for child in actions.get_children():
+		child.size_flags_horizontal = wide
+	_label(_content, "A loan grows with interest every month.", 16, Color("8d99a8"))
+
+func _bank(result: Dictionary) -> void:
+	_notice = str(result.get("reason", ""))
+	save_requested.emit()
+	_select("Money")
+	_label(_content, _notice, 16, Color("8ee0a0") if bool(result.get("ok", false)) else Color("ff9a8a"))
+
+func _show_bag() -> void:
+	if life.inventory.is_empty():
+		_label(_content, "Your bag is empty. Buy things in the shop.", 16, Color("c9d1db"))
+	else:
+		for item in life.inventory:
+			_label(_content, "- " + str(item), 16, Color("c9d1db"))
+
+func _show_people() -> void:
+	if life.contacts.is_empty():
+		_label(_content, "You have not met anyone yet. Tap people in town.", 16, Color("c9d1db"))
+		return
+	for contact in life.contacts:
+		_row(_content, "%s (%s)" % [contact["name"], contact["job"]], "Friend %d" % int(contact["friendship"]))
+
+func _show_calendar() -> void:
+	_row(_content, "Today", "Day %d, %s" % [life.day, life.weekday_name()])
+	_row(_content, "Your birthday", "in %d days" % life.birthday_in_days())
+	_row(_content, "Age", "%d" % life.age)
+	_label(_content, "Exams", 16, Color("8d99a8"))
+	if life.age <= 18:
+		_label(_content, "A school exam comes every 60 days.", 16, Color("c9d1db"))
+	_label(_content, "Friends' birthdays", 16, Color("8d99a8"))
+	for contact in life.contacts.slice(0, 8):
+		_row(_content, str(contact["name"]), "in %d days" % int(contact["birthday_in"]))
+
+func _show_tasks() -> void:
+	for task in life.tasks:
+		var mark := "Done" if bool(task["done"]) else "$%d" % int(task["money"])
+		_row(_content, str(task["text"]), mark)
+
+func _show_awards() -> void:
+	if life.achievements.is_empty():
+		_label(_content, "No awards yet.", 16, Color("c9d1db"))
+	else:
+		for award in life.achievements:
+			_label(_content, "- " + str(award), 16, Color("c9d1db"))
+
+func _show_settings() -> void:
+	_label(_content, "Day length", 16, Color("8d99a8"))
+	for pair in [["short", "Short - 90 seconds"], ["normal", "Normal - 90 minutes"], ["long", "Long - 3 hours"]]:
+		var key: String = pair[0]
+		var color := Color("2f6d4a") if life.day_length == key else Color("2b333d")
+		_button(_content, str(pair[1]), func() -> void: _set_day_length(key), color)
+	_button(_content, "Save the game now", _save_now, Color("2b333d"))
+	_label(_content, "The game saves by itself each morning.", 16, Color("8d99a8"))
+
+func _set_day_length(key: String) -> void:
+	life.day_length = key
+	settings_changed.emit()
+	_select("Settings")
+
+func _save_now() -> void:
+	save_requested.emit()
+	_label(_content, "Saved.", 16, Color("8ee0a0"))
+
+func _row(parent: Node, left: String, right: String) -> void:
+	var box := HBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	parent.add_child(box)
+	var left_label := _label(box, left, 16, Color("9aa3b0"))
+	left_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var right_label := _label(box, right, 16, Color("eef1f5"))
+	right_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	right_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+
+func _money_text(amount: int) -> String:
+	if amount < 0:
+		return "-$%d" % absi(amount)
+	return "$%d" % amount
+
+func _label(parent: Node, text: String, font_size: int, color: Color) -> Label:
+	var node := Label.new()
+	node.text = text
+	node.add_theme_font_size_override("font_size", font_size)
+	node.add_theme_color_override("font_color", color)
+	node.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	parent.add_child(node)
+	return node
+
+func _button(parent: Node, text: String, pressed: Callable, color: Color) -> void:
+	var node := Button.new()
+	node.text = text
+	node.custom_minimum_size = Vector2(0, 34)
+	node.add_theme_font_size_override("font_size", 16)
+	node.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_style(node, color)
+	node.pressed.connect(pressed)
+	parent.add_child(node)
+
+func _style(button: Button, color: Color) -> void:
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = color
+	normal.set_corner_radius_all(6)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover: StyleBoxFlat = normal.duplicate()
+	hover.bg_color = color.lightened(0.14)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	button.add_theme_color_override("font_color", Color("f4f6f9"))

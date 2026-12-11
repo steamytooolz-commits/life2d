@@ -17,11 +17,11 @@ GameState="*res://scripts/game_state.gd"
 
 [display]
 
-window/size/viewport_width=360
-window/size/viewport_height=640
-window/size/window_width_override=360
-window/size/window_height_override=640
-window/handheld/orientation=1
+window/size/viewport_width=568
+window/size/viewport_height=320
+window/size/window_width_override=568
+window/size/window_height_override=320
+window/handheld/orientation=0
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 

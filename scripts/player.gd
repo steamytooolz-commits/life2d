@@ -2,8 +2,6 @@ extends Node2D
 ## The player character. Walks in four directions with a small bob.
 ## The origin is at the feet.
 
-const Town = preload("res://data/town.gd")
-
 const SPEED := 132.0
 const SKIN := Color("f0c49a")
 const HAIR := Color("4a3423")
@@ -26,9 +24,12 @@ func _process(delta: float) -> void:
 		move = move.normalized()
 	_moving = move.length() > 0.05
 	if _moving:
+		var factor := 1.0
+		if GameState.life != null:
+			factor = GameState.life.walk_factor()
 		_walk_time += delta
 		_update_facing(move)
-		_try_move(move * SPEED * delta)
+		_try_move(move * SPEED * factor * delta)
 	queue_redraw()
 
 func _update_facing(move: Vector2) -> void:

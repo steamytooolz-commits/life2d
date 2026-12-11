@@ -1,6 +1,5 @@
 extends CanvasLayer
-## A sheet that slides up over the town. Every door screen uses this.
-## The sheet has a title, a Close button and a body that can scroll.
+## A wide card that slides up over the city. Every door and pop-up uses it.
 
 signal closed
 
@@ -8,14 +7,14 @@ const SHEET_BG := Color("1b2430")
 const TEXT_COLOR := Color("e8edf3")
 const MUTED_COLOR := Color("9aa3b0")
 const GOLD := Color("f6e7c8")
-const GOOD := Color("8ee0a0")
-const BAD := Color("ff9a8a")
+const WIDTH := 540.0
+const DEFAULT_HEIGHT := 288.0
 
 var _root: Control
 var _sheet: PanelContainer
 var _title: Label
 var _body: VBoxContainer
-var _height := 520.0
+var _height := DEFAULT_HEIGHT
 var _is_open := false
 
 func _ready() -> void:
@@ -35,44 +34,44 @@ func _build() -> void:
 	dim.color = Color(0.02, 0.04, 0.06, 0.72)
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.gui_input.connect(_on_dim_input)
 	_root.add_child(dim)
 
 	_sheet = PanelContainer.new()
 	_sheet.name = "Sheet"
-	_sheet.anchor_left = 0.0
-	_sheet.anchor_right = 1.0
-	_sheet.anchor_top = 1.0
-	_sheet.anchor_bottom = 1.0
-	_sheet.offset_left = 6.0
-	_sheet.offset_right = -6.0
-	_sheet.offset_top = 0.0
-	_sheet.offset_bottom = 520.0
+	_sheet.anchor_left = 0.5
+	_sheet.anchor_right = 0.5
+	_sheet.anchor_top = 0.5
+	_sheet.anchor_bottom = 0.5
+	_sheet.offset_left = -WIDTH * 0.5
+	_sheet.offset_right = WIDTH * 0.5
+	_sheet.offset_top = -DEFAULT_HEIGHT * 0.5
+	_sheet.offset_bottom = DEFAULT_HEIGHT * 0.5
 	var style := StyleBoxFlat.new()
 	style.bg_color = SHEET_BG
 	style.border_color = Color("3d4b5c")
 	style.set_border_width_all(2)
-	style.corner_radius_top_left = 14
-	style.corner_radius_top_right = 14
-	style.set_content_margin_all(12)
+	style.set_corner_radius_all(12)
+	style.set_content_margin_all(10)
 	_sheet.add_theme_stylebox_override("panel", style)
 	_root.add_child(_sheet)
 
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 8)
+	column.add_theme_constant_override("separation", 6)
 	_sheet.add_child(column)
 
 	var header := HBoxContainer.new()
 	header.add_theme_constant_override("separation", 8)
 	column.add_child(header)
 
-	_title = label(header, "Town", 22, GOLD)
+	_title = label(header, "City", 20, GOLD)
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_title.autowrap_mode = TextServer.AUTOWRAP_OFF
 
 	var close_button := Button.new()
 	close_button.text = "Close"
-	close_button.custom_minimum_size = Vector2(74, 44)
-	close_button.add_theme_font_size_override("font_size", 17)
+	close_button.custom_minimum_size = Vector2(66, 30)
+	close_button.add_theme_font_size_override("font_size", 16)
 	close_button.add_theme_stylebox_override("normal", _box(Color("2b333d")))
 	close_button.add_theme_stylebox_override("hover", _box(Color("3a4552")))
 	close_button.add_theme_stylebox_override("pressed", _box(Color("3a4552")))
@@ -88,26 +87,31 @@ func _build() -> void:
 
 	_body = VBoxContainer.new()
 	_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_body.add_theme_constant_override("separation", 8)
+	_body.add_theme_constant_override("separation", 5)
 	scroll.add_child(_body)
 
-## Opens the sheet with the given title and height. Returns the body to fill.
-func begin(title_text: String, height: float) -> VBoxContainer:
-	_height = clampf(height, 240.0, _viewport_height() - 20.0)
+func _on_dim_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed:
+		close()
+
+## Opens the card. Returns the body to fill.
+func begin(title_text: String, height: float = DEFAULT_HEIGHT) -> VBoxContainer:
+	_height = clampf(height, 200.0, 300.0)
 	_title.text = title_text
 	_clear_body()
 	visible = true
-	_sheet.offset_top = -_height
-	_sheet.offset_bottom = 0.0
+	_sheet.offset_top = -_height * 0.5
+	_sheet.offset_bottom = _height * 0.5
 	if not _is_open:
 		_is_open = true
-		_sheet.offset_top = 0.0
-		_sheet.offset_bottom = _height
+		_sheet.offset_top = _height * 0.5 + 160.0
+		_sheet.offset_bottom = _height * 1.5 + 160.0
 		var tween := create_tween()
+		tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
 		tween.set_parallel(true)
-		tween.tween_property(_sheet, "offset_top", -_height, 0.18) \
+		tween.tween_property(_sheet, "offset_top", -_height * 0.5, 0.18) \
 				.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		tween.tween_property(_sheet, "offset_bottom", 0.0, 0.18) \
+		tween.tween_property(_sheet, "offset_bottom", _height * 0.5, 0.18) \
 				.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	return _body
 
@@ -116,10 +120,11 @@ func close() -> void:
 		return
 	_is_open = false
 	var tween := create_tween()
+	tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
 	tween.set_parallel(true)
-	tween.tween_property(_sheet, "offset_top", 0.0, 0.16) \
+	tween.tween_property(_sheet, "offset_top", _height * 0.5 + 160.0, 0.16) \
 			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-	tween.tween_property(_sheet, "offset_bottom", _height, 0.16) \
+	tween.tween_property(_sheet, "offset_bottom", _height * 1.5 + 160.0, 0.16) \
 			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 	tween.chain().tween_callback(_after_close)
 
@@ -132,7 +137,7 @@ func is_open() -> bool:
 
 # ---------------------------------------------------------------- helpers
 
-func label(parent: Node, text: String, font_size: int = 17, color: Color = TEXT_COLOR) -> Label:
+func label(parent: Node, text: String, font_size: int = 16, color: Color = TEXT_COLOR) -> Label:
 	var node := Label.new()
 	node.text = text
 	node.add_theme_font_size_override("font_size", font_size)
@@ -143,12 +148,12 @@ func label(parent: Node, text: String, font_size: int = 17, color: Color = TEXT_
 	return node
 
 func heading(parent: Node, text: String) -> Label:
-	return label(parent, text, 20, GOLD)
+	return label(parent, text, 18, GOLD)
 
 func note(parent: Node, text: String) -> Label:
 	return label(parent, text, 16, MUTED_COLOR)
 
-func row(parent: Node, left: String, right: String, font_size: int = 17) -> void:
+func row(parent: Node, left: String, right: String, font_size: int = 16) -> void:
 	var box := HBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
 	parent.add_child(box)
@@ -165,7 +170,7 @@ func divider(parent: Node) -> void:
 	line.custom_minimum_size = Vector2(0, 1)
 	parent.add_child(line)
 
-func gap(parent: Node, height: float = 6.0) -> void:
+func gap(parent: Node, height: float = 4.0) -> void:
 	var space := Control.new()
 	space.custom_minimum_size = Vector2(0, height)
 	parent.add_child(space)
@@ -174,8 +179,8 @@ func button(parent: Node, text: String, pressed: Callable,
 		enabled: bool = true, color: Color = Color("2f4763")) -> Button:
 	var node := Button.new()
 	node.text = text
-	node.custom_minimum_size = Vector2(0, 48)
-	node.add_theme_font_size_override("font_size", 18)
+	node.custom_minimum_size = Vector2(0, 36)
+	node.add_theme_font_size_override("font_size", 16)
 	node.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	node.add_theme_stylebox_override("normal", _box(color))
 	node.add_theme_stylebox_override("hover", _box(color.lightened(0.12)))
@@ -194,14 +199,11 @@ func button(parent: Node, text: String, pressed: Callable,
 func _box(color: Color) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = color
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(8)
+	style.set_corner_radius_all(6)
+	style.set_content_margin_all(6)
 	return style
 
 func _clear_body() -> void:
 	for child in _body.get_children():
 		_body.remove_child(child)
 		child.queue_free()
-
-func _viewport_height() -> float:
-	return get_viewport().get_visible_rect().size.y

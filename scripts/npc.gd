@@ -1,0 +1,171 @@
+extends Node2D
+## A person in the city with a home, a job and a daily schedule.
+## The origin is at the feet.
+
+const City = preload("res://data/city.gd")
+
+var person_name := "Anna"
+var job_name := "Shop helper"
+var home_building: Dictionary = {}
+var work_building: Dictionary = {}
+var leisure_building: Dictionary = {}
+var skin := Color("e8b98a")
+var shirt := Color("4a90d9")
+var city: Node2D = null
+var life: RefCounted = null
+var uses_bus := false
+var lines: Array[String] = [
+	"Nice day, is it not?",
+	"Good to see you.",
+	"I am late for work.",
+	"The city is busy today.",
+]
+
+var _state := "inside"
+var _hidden := true
+var _path: Array = []
+var _path_index := 0
+var _inside_building: Dictionary = {}
+var _target: Dictionary = {}
+var _hour := -1
+var _wait := 0.0
+var _bus_pending := false
+var _speed := 44.0
+var _walk_time := 0.0
+var _moving := false
+
+## What a person does at a given hour.
+static func activity_for(hour_value: int) -> String:
+	if hour_value < 7:
+		return "home"
+	if hour_value < 9:
+		return "travel_work"
+	if hour_value < 17:
+		return "work"
+	if hour_value < 21:
+		return "leisure"
+	return "home"
+
+func setup(city_node: Node2D, home: Dictionary, work: Dictionary, leisure: Dictionary,
+		new_name: String, new_job: String, new_skin: Color, new_shirt: Color) -> void:
+	city = city_node
+	home_building = home
+	work_building = work
+	leisure_building = leisure
+	person_name = new_name
+	job_name = new_job
+	skin = new_skin
+	shirt = new_shirt
+	_inside_building = home
+	_hidden = true
+	if not home.is_empty():
+		position = city.door_front(home)
+	queue_redraw()
+
+func _process(delta: float) -> void:
+	if city == null or life == null:
+		return
+	var hour_value: int = life.hour()
+	if hour_value != _hour:
+		_hour = hour_value
+		_on_hour(hour_value)
+	if _state == "walking":
+		_walk(delta)
+	elif _state == "waiting":
+		_wait -= delta
+		if _wait <= 0.0:
+			_on_wait_done()
+	visible = not _hidden
+
+func _on_hour(hour_value: int) -> void:
+	var activity := activity_for(hour_value)
+	match activity:
+		"home":
+			_go_to(home_building, false)
+		"travel_work":
+			_go_to(work_building, uses_bus)
+		"work":
+			_go_to(work_building, false)
+		"leisure":
+			_go_to(leisure_building, false)
+
+func _go_to(building: Dictionary, by_bus: bool) -> void:
+	if building.is_empty():
+		return
+	if not _hidden and building == _target and _state == "walking":
+		return
+	_target = building
+	if _hidden and not _inside_building.is_empty() and building == _inside_building:
+		return
+	if _hidden and not _inside_building.is_empty():
+		position = city.door_front(_inside_building)
+	_hidden = false
+	visible = true
+	_bus_pending = by_bus
+	var goal: Vector2 = city.door_front(building)
+	if by_bus:
+		var stop: Vector2 = city.nearest_prop("busstop", position)
+		if stop != Vector2.ZERO and position.distance_to(stop) < 1200.0:
+			goal = stop
+	_path = city.find_path(position, goal)
+	_path_index = 0
+	if _path.is_empty():
+		_arrive()
+	else:
+		_state = "walking"
+	queue_redraw()
+
+func _walk(delta: float) -> void:
+	if _path_index >= _path.size():
+		_arrive()
+		return
+	var target: Vector2 = _path[_path_index]
+	var to_target := target - position
+	if to_target.length() < 3.0:
+		position = target
+		_path_index += 1
+		return
+	position += to_target.normalized() * _speed * delta
+	_walk_time += delta
+	_moving = true
+	queue_redraw()
+
+func _arrive() -> void:
+	_state = "inside"
+	_moving = false
+	if _bus_pending:
+		_bus_pending = false
+		_state = "waiting"
+		_wait = 3.0
+		return
+	_hidden = true
+	_inside_building = _target
+	position = city.door_front(_target)
+	queue_redraw()
+
+func _on_wait_done() -> void:
+	if _target.is_empty():
+		_state = "inside"
+		return
+	_path = city.find_path(position, city.door_front(_target))
+	_path_index = 0
+	_state = "walking" if not _path.is_empty() else "inside"
+
+func say_line() -> String:
+	return lines[randi() % lines.size()]
+
+func _draw() -> void:
+	var bob := 0.0
+	if _moving:
+		bob = -1.0 if int(_walk_time * 6.0) % 2 == 0 else 0.0
+	draw_circle(Vector2(0, -2), 5.0, Color(0, 0, 0, 0.22))
+	var base := Vector2(0, bob)
+	draw_rect(Rect2(base + Vector2(-4, -7), Vector2(3, 6)), Color("2f3d57"))
+	draw_rect(Rect2(base + Vector2(1, -7), Vector2(3, 6)), Color("2f3d57"))
+	draw_rect(Rect2(base + Vector2(-5, -17), Vector2(10, 11)), shirt)
+	draw_rect(Rect2(base + Vector2(-6, -16), Vector2(2, 8)), skin)
+	draw_rect(Rect2(base + Vector2(4, -16), Vector2(2, 8)), skin)
+	draw_rect(Rect2(base + Vector2(-4, -25), Vector2(8, 9)), skin)
+	draw_rect(Rect2(base + Vector2(-4, -26), Vector2(8, 3)), Color("4a3423"))
+	draw_rect(Rect2(base + Vector2(-2, -21), Vector2(1, 1)), Color("2a2a2a"))
+	draw_rect(Rect2(base + Vector2(1, -21), Vector2(1, 1)), Color("2a2a2a"))

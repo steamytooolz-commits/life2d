@@ -14,7 +14,7 @@ const MIN_STAT := 0.0
 const MAX_STAT := 100.0
 const MAX_LOG := 10
 const MAX_MOMENTS := 10
-const SAVE_VERSION := 2
+const SAVE_VERSION := 3
 
 const SCHOOL_AGE := 6
 const SCHOOL_END := 18
@@ -35,6 +35,25 @@ const BAR_FEE := 60
 const BAR_GAIN := 8.0
 const PARK_GAIN := 5.0
 const PENSION_MIN := 6000
+
+const NEED_KEYS := ["energy", "hunger", "hygiene", "fun"]
+const NEED_LABELS := {
+	"energy": "Energy",
+	"hunger": "Hunger",
+	"hygiene": "Hygiene",
+	"fun": "Fun",
+}
+const DAY_FOOD := 2
+const DAY_TRANSPORT := 1
+const HOUR_ENERGY := 3.0
+const HOUR_HUNGER := 2.5
+const HOUR_HYGIENE := 1.5
+const HOUR_FUN := 2.0
+const BILLS_MONTH := 300
+const LOAN_MAX := 3000
+const LOAN_INTEREST := 1.1
+const SKILL_KEYS := ["cooking", "driving", "fitness", "charm"]
+const DAY_LENGTHS := {"short": 90.0, "normal": 5400.0, "long": 10800.0}
 
 const STAT_KEYS := ["health", "happiness", "smarts", "looks", "fitness"]
 const STAT_LABELS := {
@@ -88,6 +107,31 @@ var park_year := -1
 var dead := false
 var death_cause := ""
 var last_year := {}
+var loaded_version := 0
+
+# Clock and needs.
+var day := 1
+var minutes: float = 7.0 * 60.0
+var next_birthday_day := 21
+var needs := {"energy": 100.0, "hunger": 100.0, "hygiene": 100.0, "fun": 70.0}
+var day_length := "normal"
+var last_day := {}
+var weather := "clear"
+var weather_days := 0
+
+# Money beyond the wallet.
+var bank := 0
+var loan := 0
+var loan_days := 0
+
+# Things the player owns and people the player knows.
+var inventory: Array[String] = []
+var contacts: Array[Dictionary] = []
+var skills := {"cooking": 0.0, "driving": 0.0, "fitness": 0.0, "charm": 0.0}
+var messages: Array[Dictionary] = []
+var tasks: Array[Dictionary] = []
+var achievements: Array[String] = []
+var visited_districts: Array[String] = []
 
 func _init() -> void:
 	_reset_stats()
@@ -129,6 +173,27 @@ func start(player_name: String, family_background: String) -> void:
 	gym_year = -1
 	park_year = -1
 	last_year = {}
+	day = 1
+	minutes = 7.0 * 60.0
+	next_birthday_day = 21
+	needs = {"energy": 100.0, "hunger": 100.0, "hygiene": 100.0, "fun": 70.0}
+	day_length = "normal"
+	last_day = {}
+	weather = "clear"
+	weather_days = 0
+	bank = 0
+	loan = 0
+	loan_days = 0
+	inventory.clear()
+	contacts.clear()
+	skills = {"cooking": 0.0, "driving": 0.0, "fitness": 0.0, "charm": 0.0}
+	messages.clear()
+	tasks.clear()
+	for task in _default_tasks():
+		tasks.append(task.duplicate())
+	achievements.clear()
+	visited_districts.clear()
+	visited_districts.append("suburbs")
 	moments.clear()
 	log_lines.clear()
 	grade_points = clampf(get_stat("smarts") * 0.8, 0.0, 100.0)
@@ -522,6 +587,8 @@ func visit_gym() -> Dictionary:
 	money -= GYM_FEE
 	gym_year = age
 	add_stat("fitness", GYM_GAIN)
+	add_skill("fitness", 3.0)
+	complete_task("gym")
 	return {"ok": true, "reason": "You trained. Fitness is now %d." % int(get_stat("fitness"))}
 
 func visit_bar(rng: RandomNumberGenerator = null) -> Dictionary:
@@ -562,7 +629,377 @@ func buy_item(item_id: String) -> Dictionary:
 	var item_stats: Dictionary = item["stats"]
 	for key in item_stats:
 		add_stat(key, float(item_stats[key]))
+	if not inventory.has(str(item["name"])):
+		inventory.append(str(item["name"]))
 	return {"ok": true, "reason": str(item["text"])}
+
+# ---------------------------------------------------------------- needs and the clock
+
+func get_need(key: String) -> float:
+	if not needs.has(key):
+		return 0.0
+	return clampf(float(needs[key]), 0.0, 100.0)
+
+func set_need(key: String, value: float) -> void:
+	if not needs.has(key):
+		return
+	needs[key] = snappedf(clampf(value, 0.0, 100.0), 0.1)
+
+func add_need(key: String, amount: float) -> void:
+	set_need(key, get_need(key) + amount)
+
+func need_label(key: String) -> String:
+	return NEED_LABELS.get(key, key)
+
+func weekday_name() -> String:
+	return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][(day - 1) % 7]
+
+func clock_text() -> String:
+	return "%s %02d:%02d" % [weekday_name(), int(minutes) / 60, int(minutes) % 60]
+
+func hour() -> int:
+	return int(minutes) / 60
+
+func is_night() -> bool:
+	var h := hour()
+	return h >= 20 or h < 6
+
+func birthday_in_days() -> int:
+	return maxi(0, next_birthday_day - day)
+
+## Walking gets slower when the player is tired or the weather is bad.
+func walk_factor() -> float:
+	var tired := 0.55 + 0.45 * get_need("energy") / 100.0
+	var weather_factor := 1.0
+	match weather:
+		"rain":
+			weather_factor = 0.9
+		"storm":
+			weather_factor = 0.75
+	return tired * weather_factor
+
+## Drains the needs for the minutes that passed in the game clock.
+func apply_minutes(amount: float) -> void:
+	var hours := amount / 60.0
+	add_need("energy", -HOUR_ENERGY * hours)
+	add_need("hunger", -HOUR_HUNGER * hours)
+	add_need("hygiene", -HOUR_HYGIENE * hours)
+	add_need("fun", -HOUR_FUN * hours)
+	if get_need("hunger") < 20.0:
+		add_stat("health", -0.2 * hours)
+		add_stat("happiness", -0.3 * hours)
+	if get_need("energy") < 15.0:
+		add_stat("health", -0.15 * hours)
+
+## A cheap meal. Returns {ok, reason}.
+func eat_meal() -> Dictionary:
+	if money < 5:
+		return {"ok": false, "reason": "You need $5 for a meal."}
+	money -= 5
+	add_need("hunger", 30.0)
+	add_stat("health", 1.0)
+	add_skill("cooking", 1.0)
+	return {"ok": true, "reason": "You ate a meal."}
+
+func cook_meal() -> Dictionary:
+	if money < 2:
+		return {"ok": false, "reason": "You need $2 for food."}
+	money -= 2
+	add_need("hunger", 25.0)
+	add_stat("happiness", 2.0)
+	add_skill("cooking", 3.0)
+	return {"ok": true, "reason": "You cooked a meal at home."}
+
+func take_shower() -> Dictionary:
+	add_need("hygiene", 45.0)
+	add_stat("happiness", 1.0)
+	return {"ok": true, "reason": "You feel clean again."}
+
+func _default_tasks() -> Array:
+	return [
+		{"id": "gym", "text": "Train at the gym", "money": 50, "done": false},
+		{"id": "greet", "text": "Greet three people", "money": 40, "done": false},
+		{"id": "restaurant", "text": "Eat at a restaurant", "money": 30, "done": false},
+		{"id": "bank", "text": "Deposit money in the bank", "money": 60, "done": false},
+		{"id": "sleep", "text": "Sleep at home", "money": 20, "done": false},
+	]
+
+func complete_task(task_id: String) -> bool:
+	for task in tasks:
+		if str(task["id"]) == task_id and not bool(task["done"]):
+			task["done"] = true
+			money += int(task["money"])
+			add_log_line("Task done: %s. You got $%d." % [task["text"], int(task["money"])])
+			return true
+	return false
+
+func task_done(task_id: String) -> bool:
+	for task in tasks:
+		if str(task["id"]) == task_id:
+			return bool(task["done"])
+	return false
+
+func unlock(achievement: String) -> void:
+	if not achievements.has(achievement):
+		achievements.append(achievement)
+		add_log_line("Achievement: %s" % achievement)
+
+func add_skill(key: String, amount: float) -> void:
+	if not skills.has(key):
+		return
+	skills[key] = snappedf(clampf(float(skills[key]) + amount, 0.0, 100.0), 0.1)
+
+func get_skill(key: String) -> float:
+	return float(skills.get(key, 0.0))
+
+# ---------------------------------------------------------------- bank and loan
+
+func bank_deposit(amount: int) -> Dictionary:
+	if amount <= 0:
+		return {"ok": false, "reason": "Choose an amount."}
+	if money < amount:
+		return {"ok": false, "reason": "You do not have that much money."}
+	money -= amount
+	bank += amount
+	complete_task("bank")
+	unlock("First bank deposit")
+	return {"ok": true, "reason": "You put $%d in the bank." % amount}
+
+func bank_withdraw(amount: int) -> Dictionary:
+	if amount <= 0:
+		return {"ok": false, "reason": "Choose an amount."}
+	if bank < amount:
+		return {"ok": false, "reason": "The bank has no more of your money."}
+	bank -= amount
+	money += amount
+	return {"ok": true, "reason": "You took $%d from the bank." % amount}
+
+func take_loan() -> Dictionary:
+	if loan > 0:
+		return {"ok": false, "reason": "You must pay back your loan first."}
+	var amount := 2000
+	loan = amount
+	loan_days = 0
+	money += amount
+	add_log_line("You took a loan of $%d." % amount)
+	return {"ok": true, "reason": "You got a loan of $%d. Pay it back with interest." % amount}
+
+func repay_loan(amount: int) -> Dictionary:
+	if loan <= 0:
+		return {"ok": false, "reason": "You have no loan."}
+	if money < amount:
+		return {"ok": false, "reason": "You need $%d." % amount}
+	var paid := mini(amount, loan)
+	money -= paid
+	loan -= paid
+	if loan <= 0:
+		loan = 0
+		loan_days = 0
+		add_log_line("You paid back your loan.")
+		unlock("Free of debt")
+	return {"ok": true, "reason": "You paid $%d. You still owe $%d." % [paid, loan]}
+
+# ---------------------------------------------------------------- people
+
+func add_contact(person_name: String, job_name: String, home_name: String) -> void:
+	for contact in contacts:
+		if str(contact["name"]) == person_name:
+			return
+	contacts.append({
+		"name": person_name,
+		"job": job_name,
+		"home": home_name,
+		"friendship": 0,
+		"birthday_in": 10 + contacts.size() * 7,
+	})
+
+func friendship_of(person_name: String) -> int:
+	for contact in contacts:
+		if str(contact["name"]) == person_name:
+			return int(contact["friendship"])
+	return 0
+
+## Greets a person and raises the friendship value.
+func greet(person_name: String) -> Dictionary:
+	for contact in contacts:
+		if str(contact["name"]) == person_name:
+			var gain := 3 + int(get_stat("looks") / 40.0) + int(get_skill("charm") / 25.0)
+			contact["friendship"] = mini(100, int(contact["friendship"]) + gain)
+			add_stat("happiness", 1.0)
+			add_skill("charm", 0.5)
+			if int(contact["friendship"]) >= 20:
+				unlock("Made a friend")
+			var friends := 0
+			for person in contacts:
+				if int(person["friendship"]) > 0:
+					friends += 1
+			if friends >= 3:
+				complete_task("greet")
+			return {
+				"ok": true,
+				"name": person_name,
+				"friendship": int(contact["friendship"]),
+			}
+	return {"ok": false, "name": person_name, "friendship": 0}
+
+func add_message(from_name: String, text: String) -> void:
+	messages.append({"from": from_name, "text": text, "day": day})
+	while messages.size() > 20:
+		messages.remove_at(0)
+
+# ---------------------------------------------------------------- one day
+
+## Moves the in-game clock forward by a number of minutes.
+func advance_clock(amount: float) -> void:
+	minutes = fposmod(float(minutes) + amount, 1440.0)
+	apply_minutes(amount)
+
+## Ends the day: sleep, costs, pay, the birthday, and the day summary.
+func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.randomize()
+	var summary := {"day": day, "earned": 0, "spent": 0, "lines": []}
+	if dead:
+		return summary
+	day += 1
+	minutes = 7.0 * 60.0
+	set_need("energy", 100.0)
+	add_need("hunger", -12.0)
+	add_need("hygiene", -8.0)
+	add_need("fun", -2.0)
+	add_stat("health", 1.0)
+	add_stat("happiness", 0.5)
+	complete_task("sleep")
+
+	# Food and transport every day.
+	var daily := DAY_FOOD + DAY_TRANSPORT
+	money -= daily
+	summary["spent"] += daily
+	summary["lines"].append("Food and transport $%d." % daily)
+	if home_kind == "homeless":
+		add_stat("health", -2.0)
+		add_stat("happiness", -3.0)
+		summary["lines"].append("You slept outside.")
+
+	# Pay every week.
+	if day % 7 == 0:
+		if employed:
+			var pay := int(salary / 52.0)
+			money += pay
+			summary["earned"] += pay
+			var tax := int(pay * 0.2)
+			money -= tax
+			summary["spent"] += tax
+			summary["lines"].append("Pay $%d, tax $%d." % [pay, tax])
+		elif retired:
+			var pension := int(salary / 52.0)
+			money += pension
+			summary["earned"] += pension
+			summary["lines"].append("Pension $%d." % pension)
+
+	# Rent, mortgage and bills every month.
+	if day % 30 == 0:
+		if home_kind == "flat":
+			var flat_rent := int(round(rent / 12.0))
+			money -= flat_rent
+			summary["spent"] += flat_rent
+			summary["lines"].append("Rent $%d." % flat_rent)
+		elif home_kind == "house" and mortgage_left > 0:
+			var payment := int(round(int(Homes.get_home("house")["mortgage"]) / 12.0))
+			money -= payment
+			summary["spent"] += payment
+			mortgage_left -= 1
+			summary["lines"].append("Mortgage $%d. %d months left." % [payment, mortgage_left])
+		money -= BILLS_MONTH
+		summary["spent"] += BILLS_MONTH
+		summary["lines"].append("Bills $%d." % BILLS_MONTH)
+
+	# The loan grows with interest.
+	if loan > 0:
+		loan_days += 1
+		if loan_days >= 30:
+			loan_days = 0
+			var interest := int(round(loan * (LOAN_INTEREST - 1.0)))
+			loan += interest
+			summary["lines"].append("Loan interest $%d. You owe $%d." % [interest, loan])
+
+	# The birthday.
+	if day >= next_birthday_day:
+		age += 1
+		next_birthday_day += 365
+		_drift_stats(rng)
+		summary["lines"].append("Happy birthday! You are %d." % age)
+		add_log_line("You turned %d." % age)
+		if age == ADULT_AGE:
+			summary["lines"].append("You are an adult now.")
+			unlock("Adult life")
+		if age >= RETIRE_AGE and not retired:
+			_retire(summary)
+
+	# A report card every 60 days at school.
+	if day % 60 == 0 and age <= SCHOOL_END:
+		var bonus := 12.0 if school_choice == "study" else (-8.0 if school_choice == "skip" else 2.0)
+		grade_points = clampf(get_stat("smarts") * 0.8 + bonus + rng.randf_range(-6.0, 6.0), 0.0, 100.0)
+		grade = grade_letter(grade_points)
+		summary["lines"].append("Report card: grade %s." % grade)
+
+	# Illness now and then.
+	if not is_ill and rng.randf() < 0.02:
+		is_ill = true
+		summary["lines"].append("You got ill. Go to the hospital.")
+	if is_ill:
+		money -= 10
+		summary["spent"] += 10
+		add_stat("health", -1.5)
+		summary["lines"].append("Medicine $10.")
+
+	# Too much debt loses the home.
+	if money < -3000 and home_kind != "homeless" and home_kind != "family":
+		home_kind = "homeless"
+		home = "Homeless"
+		rent = 0
+		mortgage_left = 0
+		summary["lines"].append("You lost your home. You are homeless.")
+		add_moment("You lost your home because of debt.")
+
+	# The weather changes every few days.
+	weather_days += 1
+	if weather_days >= 2 and rng.randf() < 0.55:
+		weather_days = 0
+		var roll := rng.randf()
+		weather = "clear" if roll < 0.55 else ("rain" if roll < 0.85 else "storm")
+		summary["lines"].append("The weather is %s today." % weather)
+
+	# A small event now and then.
+	if rng.randf() < 0.5:
+		var events := [
+			"You found $5 on the street.",
+			"A street seller gave you an apple.",
+			"You watched the birds by the lake.",
+			"You helped a neighbour carry a bag.",
+			"A dog followed you for a while.",
+		]
+		var event: String = events[rng.randi_range(0, events.size() - 1)]
+		summary["lines"].append(event)
+		if event.begins_with("You found"):
+			money += 5
+			summary["earned"] += 5
+
+	# A message from a friend now and then.
+	if rng.randf() < 0.25 and not contacts.is_empty():
+		var contact: Dictionary = contacts[rng.randi_range(0, contacts.size() - 1)]
+		var texts := ["How are you?", "Do you want to meet?", "Good luck today!", "I saw you in town."]
+		add_message(str(contact["name"]), texts[rng.randi_range(0, texts.size() - 1)])
+
+	if get_stat("health") <= 0.0 and not dead:
+		die("Your health failed. You died.")
+	elif not dead and rng.randf() < 0.002:
+		die("A sudden accident ended your life.")
+
+	summary["left"] = money
+	last_day = summary
+	return summary
 
 # ---------------------------------------------------------------- the year
 
@@ -681,9 +1118,28 @@ func to_dict() -> Dictionary:
 		"dead": dead,
 		"death_cause": death_cause,
 		"last_year": last_year.duplicate(),
+		"day": day,
+		"minutes": minutes,
+		"next_birthday_day": next_birthday_day,
+		"needs": needs.duplicate(),
+		"day_length": day_length,
+		"last_day": last_day.duplicate(true),
+		"weather": weather,
+		"weather_days": weather_days,
+		"bank": bank,
+		"loan": loan,
+		"loan_days": loan_days,
+		"inventory": inventory.duplicate(),
+		"contacts": contacts.duplicate(true),
+		"skills": skills.duplicate(),
+		"messages": messages.duplicate(true),
+		"tasks": tasks.duplicate(true),
+		"achievements": achievements.duplicate(),
+		"visited_districts": visited_districts.duplicate(),
 	}
 
 func from_dict(data: Dictionary) -> void:
+	loaded_version = int(data.get("version", 1))
 	first_name = str(data.get("first_name", "Alex"))
 	age = int(data.get("age", START_AGE))
 	money = int(data.get("money", 0))
@@ -727,9 +1183,73 @@ func from_dict(data: Dictionary) -> void:
 	death_cause = str(data.get("death_cause", ""))
 	last_year = _clean_summary(data.get("last_year", {}))
 
+	day = int(data.get("day", 1))
+	minutes = float(data.get("minutes", 7 * 60))
+	next_birthday_day = int(data.get("next_birthday_day", day + 20))
+	needs = {"energy": 100.0, "hunger": 100.0, "hygiene": 100.0, "fun": 70.0}
+	var saved_needs: Dictionary = data.get("needs", {})
+	for key in NEED_KEYS:
+		if saved_needs.has(key):
+			needs[key] = snappedf(clampf(float(saved_needs[key]), 0.0, 100.0), 0.1)
+	day_length = str(data.get("day_length", "normal"))
+	if not DAY_LENGTHS.has(day_length):
+		day_length = "normal"
+	last_day = _clean_day_summary(data.get("last_day", {}))
+	weather = str(data.get("weather", "clear"))
+	weather_days = int(data.get("weather_days", 0))
+	bank = int(data.get("bank", 0))
+	loan = int(data.get("loan", 0))
+	loan_days = int(data.get("loan_days", 0))
+	inventory.clear()
+	for item in data.get("inventory", []):
+		inventory.append(str(item))
+	skills = {"cooking": 0.0, "driving": 0.0, "fitness": 0.0, "charm": 0.0}
+	var saved_skills: Dictionary = data.get("skills", {})
+	for key in SKILL_KEYS:
+		if saved_skills.has(key):
+			skills[key] = snappedf(clampf(float(saved_skills[key]), 0.0, 100.0), 0.1)
+	contacts.clear()
+	for contact in data.get("contacts", []):
+		if typeof(contact) != TYPE_DICTIONARY:
+			continue
+		contacts.append({
+			"name": str(contact.get("name", "")),
+			"job": str(contact.get("job", "")),
+			"home": str(contact.get("home", "")),
+			"friendship": int(contact.get("friendship", 0)),
+			"birthday_in": int(contact.get("birthday_in", 0)),
+		})
+	messages.clear()
+	for message in data.get("messages", []):
+		if typeof(message) != TYPE_DICTIONARY:
+			continue
+		messages.append({
+			"from": str(message.get("from", "")),
+			"text": str(message.get("text", "")),
+			"day": int(message.get("day", 0)),
+		})
+	tasks.clear()
+	for task in data.get("tasks", []):
+		if typeof(task) != TYPE_DICTIONARY:
+			continue
+		tasks.append({
+			"id": str(task.get("id", "")),
+			"text": str(task.get("text", "")),
+			"money": int(task.get("money", 0)),
+			"done": bool(task.get("done", false)),
+		})
+	achievements.clear()
+	for achievement in data.get("achievements", []):
+		achievements.append(str(achievement))
+	visited_districts.clear()
+	for district in data.get("visited_districts", []):
+		visited_districts.append(str(district))
+	if visited_districts.is_empty():
+		visited_districts.append("suburbs")
+
 ## Reads a saved year summary and keeps the number types whole.
 func _clean_summary(data: Variant) -> Dictionary:
-	if typeof(data) != TYPE_DICTIONARY:
+	if typeof(data) != TYPE_DICTIONARY or data.is_empty():
 		return {}
 	var lines: Array = []
 	for line in data.get("lines", []):
@@ -742,6 +1262,21 @@ func _clean_summary(data: Variant) -> Dictionary:
 		"report": str(data.get("report", "")),
 		"job": str(data.get("job", "")),
 		"home": str(data.get("home", "")),
+	}
+
+## Reads a saved day summary and keeps the number types whole.
+func _clean_day_summary(data: Variant) -> Dictionary:
+	if typeof(data) != TYPE_DICTIONARY or data.is_empty():
+		return {}
+	var lines: Array = []
+	for line in data.get("lines", []):
+		lines.append(str(line))
+	return {
+		"day": int(data.get("day", 1)),
+		"earned": int(data.get("earned", 0)),
+		"spent": int(data.get("spent", 0)),
+		"left": int(data.get("left", 0)),
+		"lines": lines,
 	}
 
 func save_to(path: String) -> bool:

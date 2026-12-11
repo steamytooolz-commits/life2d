@@ -1,33 +1,43 @@
 extends CanvasLayer
-## Top bar with the name, age, money, job, home and stats. Also the buttons,
-## the door prompt, the message box and the Life panel.
+## Landscape HUD: name, age, job, home, money, the day clock, stat and need
+## bars, speed buttons, the minimap and the phone button.
 
-signal life_button_pressed
-signal next_year_pressed
-signal life_panel_closed
+signal phone_pressed
+signal minimap_pressed
+signal speed_pressed(value: int)
+signal skip_day_pressed
+signal action_pressed
 
 const StatBar = preload("res://scripts/ui/stat_bar.gd")
-const LifePanel = preload("res://scripts/ui/life_panel.gd")
+const MinimapView = preload("res://scripts/ui/minimap_view.gd")
 
-const STAT_ORDER := ["health", "happiness", "smarts", "looks", "fitness"]
+const TOP_HEIGHT := 90.0
+const STAT_KEYS := ["health", "happiness", "smarts", "looks", "fitness", "energy", "hunger", "hygiene", "fun"]
 const STAT_COLORS := {
 	"health": Color("6fd18a"),
 	"happiness": Color("f2ce5c"),
 	"smarts": Color("6fa8e8"),
 	"looks": Color("e08bb8"),
 	"fitness": Color("ef9a58"),
+	"energy": Color("7ad0e0"),
+	"hunger": Color("e0a05a"),
+	"hygiene": Color("9ad0a8"),
+	"fun": Color("c08ae0"),
 }
-const TOP_HEIGHT := 192.0
 
 var _name_label: Label
 var _age_label: Label
+var _job_label: Label
+var _home_label: Label
 var _money_label: Label
-var _status_label: Label
+var _clock_label: Label
+var _weather_label: Label
 var _prompt_label: Label
 var _toast: ColorRect
 var _toast_label: Label
 var _bars := {}
-var _panel: CanvasLayer
+var _speed_buttons := {}
+var minimap: Control
 var _toast_time := 0.0
 
 func _ready() -> void:
@@ -53,116 +63,141 @@ func _ready() -> void:
 	edge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(edge)
 
-	_name_label = _label(root, "Alex", 18, Color("f2f4f8"))
-	_name_label.offset_left = 10
-	_name_label.offset_top = 2
-	_name_label.offset_right = 220
-	_name_label.offset_bottom = 26
+	_name_label = _label(root, "Alex", 16, Color("f2f4f8"), 8, 1, 70, 19)
+	_age_label = _label(root, "Age 8", 16, Color("9aa3b0"), 74, 1, 136, 19)
+	_job_label = _label(root, "Student", 16, Color("d5dae2"), 140, 1, 270, 19)
+	_home_label = _label(root, "Small house", 16, Color("9aa3b0"), 274, 1, 400, 19)
+	_money_label = _label(root, "$0", 16, Color("ffd479"), 404, 1, 476, 19)
+	_clock_label = _label(root, "Day 1  Mon 07:00", 16, Color("cfe3f0"), 8, 22, 210, 40)
+	_weather_label = _label(root, "Clear", 16, Color("9aa3b0"), 214, 22, 320, 40)
 
-	_age_label = _label(root, "Age 8", 16, Color("9aa3b0"))
-	_age_label.offset_left = 10
-	_age_label.offset_top = 28
-	_age_label.offset_right = 140
-	_age_label.offset_bottom = 50
+	var phone := Button.new()
+	phone.text = "Phone"
+	phone.anchor_left = 1.0
+	phone.anchor_right = 1.0
+	phone.offset_left = -72
+	phone.offset_right = -6
+	phone.offset_top = 1
+	phone.offset_bottom = 38
+	_style_button(phone, Color("33506b"))
+	phone.add_theme_font_size_override("font_size", 16)
+	phone.pressed.connect(func() -> void: phone_pressed.emit())
+	root.add_child(phone)
 
-	_money_label = _label(root, "$0", 18, Color("ffd479"))
-	_money_label.anchor_left = 1.0
-	_money_label.anchor_right = 1.0
-	_money_label.offset_left = -160
-	_money_label.offset_right = -10
-	_money_label.offset_top = 30
-	_money_label.offset_bottom = 54
-	_money_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-
-	var life_button := Button.new()
-	life_button.text = "Life"
-	life_button.anchor_left = 1.0
-	life_button.anchor_right = 1.0
-	life_button.offset_left = -70
-	life_button.offset_right = -10
-	life_button.offset_top = 2
-	life_button.offset_bottom = 32
-	_style_button(life_button, Color("33506b"))
-	life_button.add_theme_font_size_override("font_size", 17)
-	life_button.pressed.connect(func() -> void: life_button_pressed.emit())
-	root.add_child(life_button)
-
-	_status_label = _label(root, "", 16, Color("e8edf3"))
-	_status_label.offset_left = 10
-	_status_label.offset_top = 52
-	_status_label.offset_right = 350
-	_status_label.offset_bottom = 74
-	_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-
-	var y := 78.0
-	for key in STAT_ORDER:
+	# Nine bars in two rows of five.
+	var x := 6.0
+	var row := 0
+	for key in STAT_KEYS:
+		var index := STAT_KEYS.find(key)
+		if index == 5:
+			x = 6.0
+			row = 1
 		var bar := StatBar.new()
 		bar.name = "Bar_" + key
-		bar.anchor_left = 0.0
-		bar.anchor_right = 1.0
-		bar.offset_left = 10
-		bar.offset_right = -10
-		bar.offset_top = y
-		bar.offset_bottom = y + 20
+		bar.offset_left = x
+		bar.offset_right = x + 108
+		bar.offset_top = 42 + row * 24
+		bar.offset_bottom = 42 + row * 24 + 22
 		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		bar.setup(key.capitalize(), STAT_COLORS[key])
 		root.add_child(bar)
 		_bars[key] = bar
-		y += 21.0
+		x += 110.0
 
-	_prompt_label = _label(root, "", 17, Color("f2f4f8"))
+	# Speed buttons along the bottom.
+	var labels := [["||", 0], ["1x", 1], ["2x", 2], ["8x", 8]]
+	var bx := 234.0
+	for pair in labels:
+		var button := Button.new()
+		button.text = str(pair[0])
+		button.offset_left = bx
+		button.offset_right = bx + 46
+		button.anchor_top = 1.0
+		button.anchor_bottom = 1.0
+		button.offset_top = -32
+		button.offset_bottom = -6
+		_style_button(button, Color("2b333d"))
+		button.add_theme_font_size_override("font_size", 16)
+		var speed: int = pair[1]
+		button.pressed.connect(func() -> void: speed_pressed.emit(speed))
+		root.add_child(button)
+		_speed_buttons[speed] = button
+		bx += 50.0
+
+	var skip := Button.new()
+	skip.text = "Skip day"
+	skip.anchor_top = 1.0
+	skip.anchor_bottom = 1.0
+	skip.offset_left = bx
+	skip.offset_right = bx + 74
+	skip.offset_top = -32
+	skip.offset_bottom = -6
+	_style_button(skip, Color("2f6d4a"))
+	skip.add_theme_font_size_override("font_size", 16)
+	skip.pressed.connect(func() -> void: skip_day_pressed.emit())
+	root.add_child(skip)
+
+	minimap = MinimapView.new()
+	minimap.anchor_left = 1.0
+	minimap.anchor_right = 1.0
+	minimap.offset_left = -94
+	minimap.offset_right = -6
+	minimap.offset_top = 96
+	minimap.offset_bottom = 184
+	minimap.pressed.connect(func() -> void: minimap_pressed.emit())
+	root.add_child(minimap)
+
+	_action = Button.new()
+	_action.text = "Use"
+	_action.anchor_left = 1.0
+	_action.anchor_right = 1.0
+	_action.anchor_top = 1.0
+	_action.anchor_bottom = 1.0
+	_action.offset_left = -86
+	_action.offset_right = -14
+	_action.offset_top = -84
+	_action.offset_bottom = -12
+	_style_button(_action, Color("2f6d4a"))
+	_action.add_theme_font_size_override("font_size", 17)
+	_action.pressed.connect(func() -> void: action_pressed.emit())
+	root.add_child(_action)
+
+	_prompt_label = _label(root, "", 17, Color("f2f4f8"), 0, 0, 0, 0)
 	_prompt_label.anchor_left = 0.0
 	_prompt_label.anchor_right = 1.0
 	_prompt_label.anchor_top = 1.0
 	_prompt_label.anchor_bottom = 1.0
-	_prompt_label.offset_left = 10
-	_prompt_label.offset_right = -10
-	_prompt_label.offset_top = -196
-	_prompt_label.offset_bottom = -168
+	_prompt_label.offset_left = 120
+	_prompt_label.offset_right = -110
+	_prompt_label.offset_top = -56
+	_prompt_label.offset_bottom = -34
 	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_prompt_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	_prompt_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
 	_prompt_label.add_theme_constant_override("outline_size", 5)
 
-	var next_button := Button.new()
-	next_button.text = "Next year"
-	next_button.anchor_left = 1.0
-	next_button.anchor_right = 1.0
-	next_button.anchor_top = 1.0
-	next_button.anchor_bottom = 1.0
-	next_button.offset_left = -124
-	next_button.offset_right = -10
-	next_button.offset_top = -110
-	next_button.offset_bottom = -58
-	_style_button(next_button, Color("2f6d4a"))
-	next_button.add_theme_font_size_override("font_size", 17)
-	next_button.pressed.connect(func() -> void: next_year_pressed.emit())
-	root.add_child(next_button)
-
 	_toast = ColorRect.new()
-	_toast.color = Color(0.07, 0.09, 0.13, 0.95)
+	_toast.color = Color(0.07, 0.09, 0.13, 0.96)
 	_toast.anchor_left = 0.5
 	_toast.anchor_right = 0.5
-	_toast.offset_left = -168
-	_toast.offset_right = 168
-	_toast.offset_top = 214
-	_toast.offset_bottom = 310
+	_toast.offset_left = -220
+	_toast.offset_right = 220
+	_toast.offset_top = 104
+	_toast.offset_bottom = 186
 	_toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_toast.visible = false
 	root.add_child(_toast)
 
-	_toast_label = _label(_toast, "", 16, Color("eef1f5"))
+	_toast_label = _label(_toast, "", 16, Color("eef1f5"), 12, 8, -12, -8)
 	_toast_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_toast_label.offset_left = 12
-	_toast_label.offset_top = 10
+	_toast_label.offset_top = 8
 	_toast_label.offset_right = -12
-	_toast_label.offset_bottom = -10
+	_toast_label.offset_bottom = -8
 	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_toast_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
-	_panel = LifePanel.new()
-	add_child(_panel)
-	_panel.closed.connect(func() -> void: life_panel_closed.emit())
+var _action: Button
 
 func _process(delta: float) -> void:
 	if _toast_time > 0.0:
@@ -170,68 +205,58 @@ func _process(delta: float) -> void:
 		if _toast_time <= 0.0:
 			_toast.visible = false
 
-# ---------------------------------------------------------------- public
-
-func refresh(life: RefCounted) -> void:
+func refresh(life: RefCounted, speed: int) -> void:
 	_name_label.text = life.first_name
 	_age_label.text = "Age %d" % life.age
+	_job_label.text = life.job
+	_home_label.text = life.home
 	_money_label.text = _money_text(life.money)
 	_money_label.add_theme_color_override("font_color",
 			Color("ff8f7a") if life.money < 0 else Color("ffd479"))
-	_status_label.text = "%s  ·  %s" % [life.job, life.home]
-	for key in STAT_ORDER:
-		_bars[key].set_value(life.get_stat(key))
-	var warnings: Array[String] = []
-	if life.is_ill:
-		warnings.append("You are ill")
-	if life.get_stat("health") < 30.0:
-		warnings.append("Health is low")
-	if life.get_stat("health") < 10.0:
-		warnings.append("You are in danger")
-	if life.money < 0:
-		warnings.append("You are in debt")
-	if warnings.is_empty():
-		_status_label.add_theme_color_override("font_color", Color("e8edf3"))
-	else:
-		_status_label.text = "  ·  ".join(warnings)
-		_status_label.add_theme_color_override("font_color", Color("ff9a8a"))
+	_clock_label.text = "Day %d  %s" % [life.day, life.clock_text()]
+	_weather_label.text = str(life.weather).capitalize()
+	for key in STAT_KEYS:
+		if key in ["energy", "hunger", "hygiene", "fun"]:
+			_bars[key].set_value(life.get_need(key))
+		else:
+			_bars[key].set_value(life.get_stat(key))
+	for speed_value in _speed_buttons:
+		var active: bool = int(speed_value) == speed
+		_style_button(_speed_buttons[speed_value], Color("2f6d4a") if active else Color("2b333d"))
 
 func show_message(title: String, text: String, seconds: float = 4.0) -> void:
-	var body := text if title.is_empty() else title + "\n" + text
-	_toast_label.text = body
+	_toast_label.text = text if title.is_empty() else title + "\n" + text
 	_toast.visible = true
 	_toast_time = seconds
 
 func set_prompt(text: String) -> void:
 	_prompt_label.text = text
 
-func open_life(life: RefCounted) -> void:
-	_panel.open(life)
-
-func is_life_open() -> bool:
-	return _panel.visible
-
-# ---------------------------------------------------------------- helpers
-
 func _money_text(amount: int) -> String:
 	if amount < 0:
 		return "-$%d" % absi(amount)
 	return "$%d" % amount
 
-func _label(parent: Node, text: String, font_size: int, color: Color) -> Label:
+func _label(parent: Node, text: String, font_size: int, color: Color,
+		left: float, top: float, right: float, bottom: float) -> Label:
 	var node := Label.new()
 	node.text = text
 	node.add_theme_font_size_override("font_size", font_size)
 	node.add_theme_color_override("font_color", color)
 	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	node.offset_left = left
+	node.offset_top = top
+	node.offset_right = right
+	node.offset_bottom = bottom
+	node.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	parent.add_child(node)
 	return node
 
 func _style_button(button: Button, color: Color) -> void:
 	var normal := StyleBoxFlat.new()
 	normal.bg_color = color
-	normal.set_corner_radius_all(8)
-	normal.set_content_margin_all(4)
+	normal.set_corner_radius_all(6)
+	normal.set_content_margin_all(2)
 	button.add_theme_stylebox_override("normal", normal)
 	var hover: StyleBoxFlat = normal.duplicate()
 	hover.bg_color = color.lightened(0.14)
