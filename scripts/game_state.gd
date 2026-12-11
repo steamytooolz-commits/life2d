@@ -10,6 +10,7 @@ signal day_passed(summary: Dictionary)
 var life: RefCounted = LifeModel.new()
 var has_game := false
 var load_note := ""
+var population: RefCounted = null
 
 func _ready() -> void:
 	if not FileAccess.file_exists(SAVE_PATH):
@@ -20,15 +21,16 @@ func _ready() -> void:
 		return
 	life = loaded
 	has_game = true
-	if int(loaded.loaded_version) < 3:
-		load_note = "Your old save moved to the big city. Welcome back."
+	if int(loaded.loaded_version) < 4:
+		load_note = "Your old save moved to the living city. Welcome back."
 		save_game()
 
-func new_game(player_name: String, family_background: String) -> void:
+func new_game(player_name: String, family_background: String, seed_value: int = 0) -> void:
 	life = LifeModel.new()
-	life.start(player_name, family_background)
+	life.start_seeded(player_name, family_background, seed_value)
 	has_game = true
 	load_note = ""
+	population = null
 	save_game()
 	state_changed.emit()
 
@@ -52,10 +54,13 @@ func next_day() -> Dictionary:
 func save_game() -> bool:
 	if not has_game:
 		return false
+	if population != null:
+		life.population_data = population.to_dict()
 	return life.save_to(SAVE_PATH)
 
 func delete_save() -> void:
 	if FileAccess.file_exists(SAVE_PATH):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
 	has_game = false
+	population = null
 	life = LifeModel.new()

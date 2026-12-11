@@ -5,16 +5,23 @@ extends RefCounted
 
 const Backgrounds = preload("res://data/backgrounds.gd")
 const LifeEvents = preload("res://data/life_events.gd")
+const LifeScenarios = preload("res://data/life_scenarios.gd")
 const Jobs = preload("res://data/jobs.gd")
 const Homes = preload("res://data/homes.gd")
 const ShopItems = preload("res://data/shop_items.gd")
+const CityState = preload("res://scripts/city_state.gd")
 
 const START_AGE := 8
 const MIN_STAT := 0.0
 const MAX_STAT := 100.0
 const MAX_LOG := 10
 const MAX_MOMENTS := 10
-const SAVE_VERSION := 3
+const SAVE_VERSION := 4
+const PARENT_JOBS := ["Shop helper", "Factory worker", "Nurse", "Teacher", "Office clerk",
+	"Driver", "Cook", "Cleaner", "Guard", "Bank clerk"]
+const PARENT_TRAITS := ["kind", "greedy", "shy", "loud", "honest", "sneaky", "funny", "strict"]
+const PARENT_NAMES := ["Mara", "Dora", "Ines", "Ruth", "Hana", "Nora", "Ella", "Tina",
+	"Jonas", "Milo", "Oskar", "Rafael", "Tomas", "Viktor", "Andre", "Felix"]
 
 const SCHOOL_AGE := 6
 const SCHOOL_END := 18
@@ -133,6 +140,18 @@ var tasks: Array[Dictionary] = []
 var achievements: Array[String] = []
 var visited_districts: Array[String] = []
 
+# The seed, the themes and the city of this life.
+var seed := 0
+var themes: Array[String] = []
+var parents: Array[Dictionary] = []
+var reputation := 50
+var current_district := "suburbs"
+var city := {}
+var pending_event: Dictionary = {}
+var event_seen: Array[String] = []
+var population_data: Dictionary = {}
+var job_market: Array[Dictionary] = []
+
 func _init() -> void:
 	_reset_stats()
 
@@ -194,6 +213,17 @@ func start(player_name: String, family_background: String) -> void:
 	achievements.clear()
 	visited_districts.clear()
 	visited_districts.append("suburbs")
+	seed = randi() % 900000 + 1000
+	themes.clear()
+	parents.clear()
+	reputation = 50
+	current_district = "suburbs"
+	pending_event = {}
+	event_seen.clear()
+	population_data = {}
+	job_market.clear()
+	city = {}
+	CityState.ensure(city)
 	moments.clear()
 	log_lines.clear()
 	grade_points = clampf(get_stat("smarts") * 0.8, 0.0, 100.0)
@@ -201,6 +231,71 @@ func start(player_name: String, family_background: String) -> void:
 	add_log_line(data["line"])
 	add_log_line("You are %d years old. You live in a %s." % [age, home.to_lower()])
 	add_moment("You were born in a %s family." % background.to_lower())
+
+## Starts a life from a seed. The seed sets the family, the themes and the
+## small starting differences. The same seed gives the same start.
+func start_seeded(player_name: String, family_background: String, seed_value: int) -> void:
+	start(player_name, family_background)
+	seed = seed_value if seed_value != 0 else seed
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed
+	themes.clear()
+	for theme_id in LifeScenarios.pick_themes(rng, 2 + rng.randi_range(0, 1)):
+		themes.append(str(theme_id))
+	parents.clear()
+	for i in range(2):
+		var parent_name: String = str(PARENT_NAMES[rng.randi_range(0, PARENT_NAMES.size() - 1)])
+		if parents.size() > 0 and str(parents[0]["name"]) == parent_name:
+			parent_name = str(PARENT_NAMES[(PARENT_NAMES.find(parent_name) + 1) % PARENT_NAMES.size()])
+		var traits: Array = []
+		for k in range(2):
+			var trait_id: String = str(PARENT_TRAITS[rng.randi_range(0, PARENT_TRAITS.size() - 1)])
+			if not traits.has(trait_id):
+				traits.append(trait_id)
+		parents.append({
+			"name": parent_name,
+			"job": str(PARENT_JOBS[rng.randi_range(0, PARENT_JOBS.size() - 1)]),
+			"money": rng.randi_range(0, 20) * 100,
+			"traits": traits,
+		})
+	# The job list and the pay of every job come from the seed.
+	job_market.clear()
+	var all_jobs: Array = Jobs.all()
+	for def in all_jobs:
+		var copy: Dictionary = (def as Dictionary).duplicate(true)
+		copy["pay"] = int(round(float(def["pay"]) * rng.randf_range(0.85, 1.20)))
+		job_market.append(copy)
+	for i in range(job_market.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var swap: Dictionary = job_market[i]
+		job_market[i] = job_market[j]
+		job_market[j] = swap
+	for key in STAT_KEYS:
+		set_stat(key, get_stat(key) + rng.randf_range(-5.0, 5.0))
+	money += rng.randi_range(-40, 160)
+	if themes.has("rags_to_riches"):
+		money = maxi(20, money - 120)
+	if themes.has("famous_life"):
+		add_stat("looks", 6.0)
+		reputation = 58
+	if themes.has("life_of_crime"):
+		reputation = 44
+	if themes.has("quiet_life"):
+		set_need("fun", get_need("fun") - 10.0)
+	if themes.has("family_life"):
+		add_stat("happiness", 5.0)
+	family = "%s (%s) and %s (%s)" % [parents[0]["name"], parents[0]["job"],
+		parents[1]["name"], parents[1]["job"]]
+	add_log_line("Life themes: %s." % theme_text())
+
+func theme_text() -> String:
+	var names: Array[String] = []
+	for theme_id in themes:
+		names.append(LifeScenarios.theme_name(theme_id))
+	return ", ".join(names)
+
+func add_reputation(amount: int) -> void:
+	reputation = clampi(reputation + amount, 0, 100)
 
 func _clean_name(player_name: String) -> String:
 	var clean := player_name.strip_edges()
@@ -336,10 +431,19 @@ func _college_year(summary: Dictionary) -> void:
 
 # ---------------------------------------------------------------- jobs
 
+func _job_list() -> Array:
+	return job_market if not job_market.is_empty() else Jobs.all()
+
+func _job_by_id(job_id: String) -> Dictionary:
+	for job in _job_list():
+		if str(job["id"]) == job_id:
+			return job
+	return {}
+
 ## Jobs that fit the age, grade and degree of the player.
 func available_jobs() -> Array:
 	var out: Array = []
-	for def in Jobs.all():
+	for def in _job_list():
 		if age < int(def["age"]):
 			continue
 		if bool(def["degree"]) and not has_degree:
@@ -347,11 +451,16 @@ func available_jobs() -> Array:
 		if grade_rank(grade) < grade_rank(str(def["grade"])):
 			continue
 		out.append(def)
+	# A new shop in the Market opens a job for a few days.
+	if CityState.has_job_opening(city, day) and age >= 16:
+		out.append({"id": "new_shop", "name": "New shop helper", "pay": 2400,
+			"difficulty": "easy", "age": 16, "smarts": 20, "looks": 20,
+			"grade": "F", "degree": false})
 	return out
 
 ## Tries to get a job. Returns {ok, reason}.
 func apply_for_job(job_id: String) -> Dictionary:
-	var def: Dictionary = Jobs.get_job(job_id)
+	var def: Dictionary = _job_by_id(job_id)
 	if def.is_empty():
 		return {"ok": false, "reason": "There is no such job."}
 	if age < int(def["age"]):
@@ -365,7 +474,7 @@ func apply_for_job(job_id: String) -> Dictionary:
 	if get_stat("looks") < float(def["looks"]):
 		return {"ok": false, "reason": "Your Looks are too low. You need %d." % int(def["looks"])}
 	employed = true
-	salary = int(def["pay"])
+	salary = CityState.pay_for(city, int(def["pay"]))
 	job = str(def["name"])
 	job_difficulty = str(def["difficulty"])
 	worked_hard = false
@@ -864,6 +973,9 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 		return summary
 	day += 1
 	minutes = 7.0 * 60.0
+	var market_news: Array = CityState.tick_day(city, day, rng, reputation)
+	for line in market_news:
+		summary["lines"].append(str(line))
 	set_need("energy", 100.0)
 	add_need("hunger", -12.0)
 	add_need("hygiene", -8.0)
@@ -872,8 +984,8 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 	add_stat("happiness", 0.5)
 	complete_task("sleep")
 
-	# Food and transport every day.
-	var daily := DAY_FOOD + DAY_TRANSPORT
+	# Food and transport every day. Prices follow the city market.
+	var daily := CityState.price_for(city, DAY_FOOD + DAY_TRANSPORT)
 	money -= daily
 	summary["spent"] += daily
 	summary["lines"].append("Food and transport $%d." % daily)
@@ -997,9 +1109,45 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 	elif not dead and rng.randf() < 0.002:
 		die("A sudden accident ended your life.")
 
+	# A new event waits for a choice on the phone.
+	if pending_event.is_empty() and not dead and rng.randf() < 0.8:
+		var scene := "street"
+		var roll := rng.randf()
+		if roll < 0.3:
+			scene = "home"
+		elif roll < 0.45 and current_district == "park":
+			scene = "park"
+		elif roll < 0.65 and employed:
+			scene = "work"
+		elif roll < 0.72 and age <= SCHOOL_END:
+			scene = "school"
+		elif roll < 0.85:
+			scene = "city"
+		var contact_name := ""
+		if not contacts.is_empty():
+			contact_name = str(contacts[rng.randi_range(0, contacts.size() - 1)]["name"])
+		# The event pool follows the seed, so a seed can be played again.
+		var event_rng := RandomNumberGenerator.new()
+		event_rng.seed = seed * 1000 + day
+		pending_event = LifeScenarios.pick(event_rng, self, scene, contact_name, event_seen)
+		summary["lines"].append("A new moment waits on your phone.")
+
 	summary["left"] = money
 	last_day = summary
 	return summary
+
+## Applies a choice for the waiting event. Returns the outcome text.
+func choose_event(choice_index: int) -> Dictionary:
+	if pending_event.is_empty():
+		return {"text": "There is no event now."}
+	var event: Dictionary = pending_event
+	var result: Dictionary = LifeScenarios.apply(self, event, choice_index)
+	if not event_seen.has(str(event.get("id", ""))):
+		event_seen.append(str(event.get("id", "")))
+		while event_seen.size() > 60:
+			event_seen.remove_at(0)
+	pending_event = {}
+	return result
 
 # ---------------------------------------------------------------- the year
 
@@ -1136,6 +1284,16 @@ func to_dict() -> Dictionary:
 		"tasks": tasks.duplicate(true),
 		"achievements": achievements.duplicate(),
 		"visited_districts": visited_districts.duplicate(),
+		"seed": seed,
+		"themes": themes.duplicate(),
+		"parents": parents.duplicate(true),
+		"reputation": reputation,
+		"current_district": current_district,
+		"city": _normalized_city(),
+		"pending_event": _normalized_event(pending_event.duplicate(true)),
+		"event_seen": event_seen.duplicate(),
+		"population_data": population_data.duplicate(true),
+		"job_market": job_market.duplicate(true),
 	}
 
 func from_dict(data: Dictionary) -> void:
@@ -1246,6 +1404,81 @@ func from_dict(data: Dictionary) -> void:
 		visited_districts.append(str(district))
 	if visited_districts.is_empty():
 		visited_districts.append("suburbs")
+	seed = int(data.get("seed", 0))
+	if seed == 0:
+		seed = randi() % 900000 + 1000
+	themes.clear()
+	for theme_id in data.get("themes", []):
+		themes.append(str(theme_id))
+	parents.clear()
+	for parent in data.get("parents", []):
+		if typeof(parent) != TYPE_DICTIONARY:
+			continue
+		var parent_traits: Array = []
+		for trait_item in parent.get("traits", []):
+			parent_traits.append(str(trait_item))
+		parents.append({
+			"name": str(parent.get("name", "")),
+			"job": str(parent.get("job", "")),
+			"money": int(parent.get("money", 0)),
+			"traits": parent_traits,
+		})
+	reputation = int(data.get("reputation", 50))
+	current_district = str(data.get("current_district", "suburbs"))
+	city = {}
+	var saved_city: Variant = data.get("city", {})
+	if typeof(saved_city) == TYPE_DICTIONARY:
+		city = (saved_city as Dictionary).duplicate(true)
+	CityState.ensure(city)
+	pending_event = {}
+	var saved_event: Variant = data.get("pending_event", {})
+	if typeof(saved_event) == TYPE_DICTIONARY:
+		pending_event = (saved_event as Dictionary).duplicate(true)
+	event_seen.clear()
+	for event_id in data.get("event_seen", []):
+		event_seen.append(str(event_id))
+	population_data = {}
+	var saved_population: Variant = data.get("population_data", {})
+	if typeof(saved_population) == TYPE_DICTIONARY:
+		population_data = (saved_population as Dictionary).duplicate(true)
+	job_market.clear()
+	for job in data.get("job_market", []):
+		if typeof(job) != TYPE_DICTIONARY:
+			continue
+		var job_copy: Dictionary = (job as Dictionary).duplicate(true)
+		job_copy["pay"] = int(job_copy.get("pay", 0))
+		job_market.append(job_copy)
+
+## Rounds the market numbers, so a save and a load give the same numbers.
+func _normalized_city() -> Dictionary:
+	var copy: Dictionary = city.duplicate(true)
+	copy["demand"] = snappedf(float(copy.get("demand", 50.0)), 0.01)
+	copy["pay_index"] = snappedf(float(copy.get("pay_index", 1.0)), 0.01)
+	copy["price_index"] = snappedf(float(copy.get("price_index", 1.0)), 0.01)
+	copy["public_mood"] = snappedf(float(copy.get("public_mood", 50.0)), 0.01)
+	var events: Array = copy.get("events", [])
+	for event in events:
+		if event is Dictionary:
+			event["until"] = int(event.get("until", 0))
+	copy["events"] = events
+	return copy
+
+## JSON reads every number back as a float. This keeps an event stable through
+## a save and a load without changing what the player sees.
+func _normalized_event(value: Variant) -> Variant:
+	if value is Dictionary:
+		var out: Dictionary = {}
+		for key in value:
+			out[key] = _normalized_event(value[key])
+		return out
+	if value is Array:
+		var list: Array = []
+		for item in value:
+			list.append(_normalized_event(item))
+		return list
+	if typeof(value) == TYPE_INT:
+		return float(value)
+	return value
 
 ## Reads a saved year summary and keeps the number types whole.
 func _clean_summary(data: Variant) -> Dictionary:

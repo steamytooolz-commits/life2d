@@ -6,6 +6,9 @@ const LifeModel = preload("res://scripts/life_model.gd")
 const ClockScript = preload("res://scripts/game_clock.gd")
 const NpcScript = preload("res://scripts/npc.gd")
 const CityData = preload("res://data/city.gd")
+const PopulationScript = preload("res://scripts/population.gd")
+const CityState = preload("res://scripts/city_state.gd")
+const LifeScenarios = preload("res://data/life_scenarios.gd")
 const TEST_SAVE := "user://test_life_save.json"
 
 var _passed := 0
@@ -41,6 +44,18 @@ func _init() -> void:
 	test_city_map()
 	test_new_day_state_save()
 	test_three_day_run()
+	# Piece 4A tests.
+	test_population_life()
+	test_relationships_change()
+	test_gossip()
+	test_memory_and_lines()
+	test_market_and_news()
+	test_seeded_city()
+	test_seeded_people()
+	test_seeded_life()
+	test_population_save()
+	test_event_pool()
+	test_five_lives()
 	print("")
 	print("Tests: %d passed, %d failed" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)
@@ -570,3 +585,291 @@ func test_three_day_run() -> void:
 		npc._path = []
 	check(true, "people follow their schedule")
 	world.free()
+
+# ---------------------------------------------------------------- piece 4A
+
+func test_population_life() -> void:
+	var pop = PopulationScript.new()
+	pop.setup(4242)
+	check(pop.people.size() == 200, "the city has 200 simulated people")
+	var names := {}
+	var traits := {}
+	var rel_links := 0
+	var choices := 0
+	for p in pop.people:
+		names[str(p["name"])] = true
+		for trait_id in p["traits"]:
+			traits[str(trait_id)] = true
+		rel_links += (p["rels"] as Dictionary).size()
+	check(names.size() == 200, "all 200 people have a different name")
+	check(traits.size() == 8, "all eight traits are in the city")
+	check(rel_links >= 600, "the relationship graph has many links")
+	var rng := _rng(9)
+	var started := Time.get_ticks_usec()
+	for i in range(24):
+		pop.tick_hour(i % 24, 1 + i / 24, rng)
+	var hourly_usec := float(Time.get_ticks_usec() - started) / 24.0
+	print("People: %d | hourly simulation: %.2f ms for all people" % [pop.people.size(), hourly_usec / 1000.0])
+	check(hourly_usec < 25000.0, "one hourly update of 200 people is cheap")
+	for p in pop.people:
+		if str(p["last_choice"]) != "":
+			choices += 1
+	check(choices > 0, "people make small choices of their own")
+	var moods := {}
+	for p in pop.people:
+		moods[int(p["mood"])] = true
+	check(moods.size() > 10, "people have many different moods")
+	check(pop.nearby(Vector2(600, 600), 28).size() <= 28, "only a few people are near the player")
+	check(pop.player_reputation() >= 0 and pop.player_reputation() <= 100, "the city has a reputation for you")
+
+func test_relationships_change() -> void:
+	var pop = PopulationScript.new()
+	pop.setup(777)
+	var before := {}
+	for i in range(pop.people.size()):
+		before[i] = (pop.people[i]["rels"] as Dictionary).duplicate(true)
+	var rng := _rng(31)
+	for i in range(48):
+		pop.tick_hour(i % 24, 1 + i / 24, rng)
+	var changed := 0
+	var made_choices := 0
+	for i in range(pop.people.size()):
+		var rels: Dictionary = pop.people[i]["rels"]
+		var old: Dictionary = before[i]
+		if rels.size() != old.size():
+			changed += 1
+		else:
+			for key in rels:
+				if not old.has(key) or int(rels[key]["value"]) != int(old[key]["value"]):
+					changed += 1
+					break
+		if str(pop.people[i]["last_choice"]) != "":
+			made_choices += 1
+	print("Relationships: %d of %d people changed in two days" % [changed, pop.people.size()])
+	check(changed > 0, "relationships change over time")
+	check(made_choices > 0, "people make life choices of their own")
+
+func test_gossip() -> void:
+	var pop = PopulationScript.new()
+	pop.setup(42)
+	pop.remember_player(1, "You stole from the shop.", -6, 1)
+	var target := -1
+	var rels: Dictionary = pop.people[1]["rels"]
+	if not rels.is_empty():
+		target = int(str(rels.keys()[0]))
+	check(target >= 0, "the first person has someone to talk to")
+	var spread: bool = pop.spread_story(1, target, 20, _rng(2))
+	check(spread, "a bad story moves along the relationship graph")
+	check(int(pop.people[target]["memory"].size()) > 0, "the second person heard the story")
+	var heard := 0
+	for p in pop.people:
+		for entry in p["memory"]:
+			if bool(entry.get("heard", false)):
+				heard += 1
+	check(heard > 0, "the story is marked as heard")
+	pop.remember_player(5, "You helped me with a bag.", 5, 1)
+	var cold_reputation: int = pop.player_reputation()
+	var spread_more := false
+	var listener := -1
+	for other in range(pop.people.size()):
+		if pop.spread_story(1, other, 21, _rng(other + 1)):
+			spread_more = true
+			listener = other
+			break
+	check(spread_more, "a bad story keeps moving through the city")
+	check(listener >= 0 and int(pop.people[listener]["opinion"]) < 50,
+			"gossip turns the listener against you")
+	var good_target := -1
+	var good_rels: Dictionary = pop.people[5]["rels"]
+	if not good_rels.is_empty():
+		good_target = int(str(good_rels.keys()[0]))
+	check(not pop.spread_story(5, good_target, 1, _rng(4)), "a good story does not spread every hour")
+	check(pop.spread_story(5, good_target, 3, _rng(4)), "a good story spreads slowly, every few hours")
+	print("Gossip: reputation %d after a bad story (started at 50)" % cold_reputation)
+
+func test_memory_and_lines() -> void:
+	var pop = PopulationScript.new()
+	pop.setup(42)
+	pop.remember_player(7, "You shouted at me in the street.", -6, 2)
+	var cold: Dictionary = pop.talk(7, "Alex", "Office clerk", 2)
+	check(str(cold["attitude"]) == "cold", "a person you were rude to is cold")
+	check(str(cold["line"]).contains("Alex"), "the line uses your name")
+	check(str(cold["memory"]) != "", "the line uses the memory")
+	pop.remember_player(8, "You carried my bag home.", 6, 2)
+	var warm: Dictionary = pop.talk(8, "Alex", "Office clerk", 2)
+	check(str(warm["attitude"]) == "warm", "a person you helped is warm")
+	var lines := {}
+	for day in range(1, 17):
+		pop.people[9]["mood"] = 50
+		var talk: Dictionary = pop.talk(9, "Alex", "Office clerk", day)
+		lines[str(talk["line"])] = true
+	check(lines.size() >= 3, "one person says many different lines")
+	pop.people[9]["mood"] = 90
+	var happy: Dictionary = pop.talk(9, "Alex", "Office clerk", 3)
+	pop.people[9]["mood"] = 10
+	var sad: Dictionary = pop.talk(9, "Alex", "Office clerk", 3)
+	check(str(happy["line"]) != str(sad["line"]), "the mood changes the chosen line")
+	var trait_found := false
+	for trait_id in pop.people[9]["traits"]:
+		if str(trait_id) != "":
+			trait_found = true
+	check(trait_found, "a person has traits")
+
+func test_market_and_news() -> void:
+	var life := _new_life()
+	var low_pay: int = CityState.pay_for(life.city, 1000)
+	life.city["demand"] = 90.0
+	var high_pay: int = CityState.pay_for(life.city, 1000)
+	check(high_pay > low_pay, "pay moves with demand")
+	life.city["price_index"] = 1.25
+	life.city["pay_index"] = 1.1
+	check(CityState.price_for(life.city, 100) > 100, "prices move with pay")
+	check(CityState.quote(life.city, 10).contains("wary"), "the city speaks of you")
+	var city := {}
+	CityState.ensure(city)
+	var rng := _rng(3)
+	for day in range(1, 40):
+		CityState.tick_day(city, day, rng, 50)
+	var news: Array = city["news"]
+	check(not news.is_empty(), "the city reports real news")
+	var all_real := true
+	for line in news:
+		if not str(line).begins_with("Day "):
+			all_real = false
+	check(all_real, "every news line names the day it happened")
+	city["events"] = []
+	var events: Array = city["events"]
+	events.append({"id": "test_strike", "kind": "closed", "target": "Factory", "until": 5,
+		"text": "A test strike."})
+	check(CityState.is_closed(city, "Factory", 3), "a strike shuts the factory")
+	check(not CityState.is_closed(city, "Factory", 6), "the factory opens after three days")
+	city["events"] = [{"id": "new_shop", "kind": "shop", "target": "Market", "until": 9, "text": "A new shop."}]
+	life.city = city
+	life.age = 20
+	var jobs: Array = life.available_jobs()
+	var found_shop := false
+	for job in jobs:
+		if str(job["id"]) == "new_shop":
+			found_shop = true
+	check(found_shop, "a new shop opens a real job")
+	print("City news: %d lines, public mood %d" % [news.size(), int(city["public_mood"])])
+
+func test_seeded_city() -> void:
+	var a: Dictionary = CityData.build(123)
+	var b: Dictionary = CityData.build(123)
+	var c: Dictionary = CityData.build(321)
+	check(a["buildings"] == b["buildings"], "the same seed gives the same city")
+	check(a["buildings"] != c["buildings"], "two seeds give different cities")
+	check(a["roads"] == b["roads"], "the same seed gives the same streets")
+	check(a["roads"] != c["roads"], "two seeds give different streets")
+	check((a["buildings"] as Array).size() >= 30, "every seeded city has at least 30 buildings")
+	print("Seeds: 123 gives roads %s, 321 gives roads %s" % [str(a["roads"]), str(c["roads"])])
+
+func test_seeded_people() -> void:
+	var a = PopulationScript.new()
+	a.setup(123)
+	var b = PopulationScript.new()
+	b.setup(123)
+	var c = PopulationScript.new()
+	c.setup(321)
+	var names_a: Array = []
+	var names_b: Array = []
+	var names_c: Array = []
+	for p in a.people:
+		names_a.append(str(p["name"]))
+	for p in b.people:
+		names_b.append(str(p["name"]))
+	for p in c.people:
+		names_c.append(str(p["name"]))
+	check(names_a == names_b, "the same seed gives the same people")
+	check(names_a != names_c, "two seeds give different people")
+	check(a.people == b.people, "the same seed gives the same traits and homes")
+
+func test_seeded_life() -> void:
+	var a := LifeModel.new()
+	a.start_seeded("Liv", "Normal", 808)
+	var b := LifeModel.new()
+	b.start_seeded("Liv", "Normal", 808)
+	var c := LifeModel.new()
+	c.start_seeded("Liv", "Normal", 909)
+	check(a.to_dict() == b.to_dict(), "a seeded life is reproducible")
+	check(a.to_dict() != c.to_dict(), "two seeds give different lives")
+	check(a.themes.size() >= 2 and a.themes.size() <= 3, "a life has two or three themes")
+	check(a.job_market.size() >= 10, "the seed sets the job list")
+	check(a.job_market != c.job_market, "two seeds give different jobs and pay")
+	check(a.parents.size() == 2, "a life has two parents")
+	check(str(a.parents[0]["name"]) != "", "a parent has a name")
+	check(str(a.parents[0]["job"]) != "", "a parent has a job")
+	print("Seed 808: themes %s, parents %s %s" % [a.theme_text(), a.parents[0]["name"], a.parents[1]["name"]])
+
+func test_population_save() -> void:
+	var pop = PopulationScript.new()
+	pop.setup(123)
+	pop.remember_player(4, "You helped me at the shop.", 4, 1)
+	pop.tick_hour(9, 2, _rng(6))
+	var life := _new_life()
+	life.seed = 123
+	life.population_data = pop.to_dict()
+	check(life.save_to(TEST_SAVE), "a save with 200 people is written")
+	var loaded := LifeModel.load_from(TEST_SAVE)
+	check(loaded != null, "a save with 200 people loads")
+	if loaded == null:
+		return
+	check(loaded.loaded_version == 4, "the save version is 4")
+	check(int(loaded.population_data.get("people", []).size()) == 200, "all 200 people survive the save")
+	var restored = PopulationScript.new()
+	restored.setup(loaded.seed)
+	restored.from_dict(loaded.population_data)
+	check(restored.people.size() == 200, "the people load into the live city")
+	check(str(restored.people[4]["name"]) == str(pop.people[4]["name"]), "a person keeps their name after a load")
+	check(restored.player_memory_of(4).size() > 0, "a person keeps their memory after a load")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+
+func test_event_pool() -> void:
+	var events: Array = LifeScenarios.all()
+	check(events.size() >= 120, "the event pool has at least 120 events")
+	var bad_choices := 0
+	var texts := {}
+	for event in events:
+		var choices: Array = event["choices"]
+		if choices.size() < 2 or choices.size() > 3:
+			bad_choices += 1
+		texts[str(event["text"])] = true
+	check(bad_choices == 0, "every event has two or three choices")
+	check(texts.size() >= 120, "the events have different texts")
+	check(LifeScenarios.THEMES.size() == 5, "there are five life themes")
+	var life := _new_life()
+	life.money = 500
+	life.reputation = 50
+	var before_money: int = life.money
+	var event := {"id": "test_event", "choices": [
+		{"text": "Take it", "money": 50, "stats": {"happiness": 3}, "rep": 2, "log": "You took it."},
+		{"text": "Leave it", "money": -10, "log": "You left it."},
+	]}
+	var result: Dictionary = LifeScenarios.apply(life, event, 0)
+	check(life.money == before_money + 50, "an event choice changes money")
+	check(str(result["text"]) == "You took it.", "an event choice returns its outcome")
+	check(life.reputation > 50, "an event choice changes the reputation")
+
+func test_five_lives() -> void:
+	var event_ids := {}
+	var seeds := [101, 101, 202, 202, 303]
+	for life_seed in seeds:
+		var seed_number: int = int(life_seed)
+		var life := LifeModel.new()
+		life.start_seeded("Liv", "Normal", seed_number)
+		var rng := _rng(seed_number + 7)
+		for i in range(120):
+			if life.dead:
+				break
+			life.advance_day(rng)
+			if not life.pending_event.is_empty():
+				event_ids[str(life.pending_event["id"])] = true
+				var count: int = (life.pending_event["choices"] as Array).size()
+				life.choose_event(rng.randi_range(0, count - 1))
+		print("Life seed %d: age %d, money $%d, job %s, themes %s" % [
+			seed_number, life.age, life.money, life.job, life.theme_text()])
+		print("  Moments: %s" % str(life.top_moments()))
+	var pool: Array = LifeScenarios.all()
+	print("Events: %d in the pool, %d unique over the five lives" % [pool.size(), event_ids.size()])
+	check(event_ids.size() >= 40, "five seeded lives see many different events")

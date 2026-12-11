@@ -60,6 +60,8 @@ var tiles: PackedByteArray
 var buildings: Array = []
 var props: Array = []
 var districts: Array = []
+var roads: Array = []
+var city_seed := 0
 var world_size := Vector2(City.WORLD_SIZE, City.WORLD_SIZE)
 var minimap_texture: ImageTexture
 var build_usec := 0
@@ -70,13 +72,15 @@ func _ready() -> void:
 		build()
 
 ## Builds the whole map from code. Safe to call from tests.
-func build() -> void:
+func build(seed_value: int = 0) -> void:
 	var started := Time.get_ticks_usec()
-	var data := City.build()
+	var data := City.build(seed_value)
 	tiles = data["tiles"]
 	buildings = data["buildings"]
 	props = data["props"]
 	districts = data["districts"]
+	roads = data["roads"]
+	city_seed = int(data["seed"])
 	build_usec = Time.get_ticks_usec() - started
 	for building in buildings:
 		if str(building["kind"]) == "home":
@@ -166,7 +170,19 @@ func buildings_by_kind(kind: String) -> Array:
 	return out
 
 func district_at_world(world_pos: Vector2) -> Dictionary:
-	return City.district_at(world_to_tile(world_pos))
+	var tile := world_to_tile(world_pos)
+	for district in districts:
+		var r: Array = district["rect"]
+		if tile.x >= int(r[0]) and tile.x < int(r[0]) + int(r[2]) \
+				and tile.y >= int(r[1]) and tile.y < int(r[1]) + int(r[3]):
+			return district
+	return {}
+
+func district_by_id(district_id: String) -> Dictionary:
+	for district in districts:
+		if str(district["id"]) == district_id:
+			return district
+	return {}
 
 func is_open_now(building: Dictionary, hour_value: int) -> bool:
 	if building.is_empty():
@@ -297,7 +313,8 @@ func _draw_ground() -> void:
 				int(r[2]) * City.TILE, int(r[3]) * City.TILE), Color(0.1, 0.12, 0.2, 0.05))
 
 func _draw_road_marks() -> void:
-	for line: int in City.ROAD_LINES:
+	for value in roads:
+		var line: int = int(value)
 		var py := line * City.TILE + City.TILE + 2
 		for x in range(0, City.SIZE, 2):
 			draw_rect(Rect2(x * City.TILE + 6, py, City.TILE - 12, 3), ROAD_LINE)
@@ -305,7 +322,8 @@ func _draw_road_marks() -> void:
 		for y in range(0, City.SIZE, 2):
 			draw_rect(Rect2(px, y * City.TILE + 6, 3, City.TILE - 12), ROAD_LINE)
 	# Pavement joints along the road edges.
-	for line: int in City.ROAD_LINES:
+	for value in roads:
+		var line: int = int(value)
 		for x in range(0, City.SIZE):
 			draw_rect(Rect2(x * City.TILE, (line - 1) * City.TILE, City.TILE, 2), PAVE_LINE)
 

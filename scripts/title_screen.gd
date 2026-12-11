@@ -8,6 +8,7 @@ const CARD_COLOR := Color("1c2530")
 
 var _form: Control
 var _name_edit: LineEdit
+var _seed_edit: LineEdit
 var _chosen := "Normal"
 var _bg_buttons := {}
 
@@ -96,8 +97,8 @@ func _build_form() -> void:
 	panel.anchor_bottom = 0.5
 	panel.offset_left = -270
 	panel.offset_right = 270
-	panel.offset_top = -146
-	panel.offset_bottom = 146
+	panel.offset_top = -158
+	panel.offset_bottom = 158
 	var style := StyleBoxFlat.new()
 	style.bg_color = CARD_COLOR
 	style.border_color = Color("3d4b5c")
@@ -108,7 +109,7 @@ func _build_form() -> void:
 	_form.add_child(panel)
 
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 6)
+	column.add_theme_constant_override("separation", 4)
 	panel.add_child(column)
 
 	_label(column, "New life", 22, Color("f6e7c8"))
@@ -116,11 +117,17 @@ func _build_form() -> void:
 	_name_edit = LineEdit.new()
 	_name_edit.placeholder_text = "Alex"
 	_name_edit.max_length = 16
-	_name_edit.custom_minimum_size = Vector2(0, 40)
+	_name_edit.custom_minimum_size = Vector2(0, 30)
 	_name_edit.add_theme_font_size_override("font_size", 18)
 	column.add_child(_name_edit)
 
-	_label(column, "Family background", 16, Color("8d99a8"))
+	_label(column, "Seed (empty gives a new city and new people)", 16, Color("8d99a8"))
+	_seed_edit = LineEdit.new()
+	_seed_edit.placeholder_text = "A number, or empty for a new seed"
+	_seed_edit.custom_minimum_size = Vector2(0, 26)
+	_seed_edit.add_theme_font_size_override("font_size", 16)
+	column.add_child(_seed_edit)
+
 	var backgrounds := HBoxContainer.new()
 	backgrounds.add_theme_constant_override("separation", 6)
 	column.add_child(backgrounds)
@@ -128,7 +135,7 @@ func _build_form() -> void:
 		var data: Dictionary = Backgrounds.get_data(background_name)
 		var button := Button.new()
 		button.text = "%s\n$%d to start\n%s" % [background_name, int(data["money"]), _bonus_text(background_name)]
-		button.custom_minimum_size = Vector2(168, 76)
+		button.custom_minimum_size = Vector2(168, 64)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.add_theme_font_size_override("font_size", 16)
 		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -182,7 +189,12 @@ func _start_game() -> void:
 		var typed := _name_edit.text.strip_edges()
 		if not typed.is_empty():
 			player_name = typed
-	GameState.new_game(player_name, _chosen)
+	var seed_value := 0
+	if _seed_edit != null:
+		var typed_seed := _seed_edit.text.strip_edges()
+		if typed_seed.is_valid_int():
+			seed_value = int(typed_seed)
+	GameState.new_game(player_name, _chosen, seed_value)
 	get_tree().change_scene_to_file("res://scenes/main.tscn")
 
 func _on_continue() -> void:

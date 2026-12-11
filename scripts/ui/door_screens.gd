@@ -106,6 +106,14 @@ func _open_now(building: Dictionary) -> bool:
 		return life.hour() >= open_hour and life.hour() < close_hour
 	return life.hour() >= open_hour or life.hour() < close_hour
 
+## A card for a place that a city event has shut for a few days.
+func show_closed(building: Dictionary, reason: String) -> void:
+	var body: VBoxContainer = panel.begin(str(building["name"]), 236)
+	panel.heading(body, str(building["name"]))
+	panel.note(body, reason)
+	panel.note(body, "The lights are off and the door is locked.")
+	panel.button(body, "Close", _close_current)
+
 func _closed_card(building: Dictionary) -> void:
 	var body: VBoxContainer = panel.begin(str(building["name"]), 236)
 	panel.heading(body, str(building["name"]))

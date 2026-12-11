@@ -14,6 +14,8 @@ var shirt := Color("4a90d9")
 var city: Node2D = null
 var life: RefCounted = null
 var uses_bus := false
+var person: Dictionary = {}
+var person_id := -1
 var lines: Array[String] = [
 	"Nice day, is it not?",
 	"Good to see you.",
@@ -79,6 +81,17 @@ func _process(delta: float) -> void:
 
 func _on_hour(hour_value: int) -> void:
 	var activity := activity_for(hour_value)
+	# A simulated person has their own activity, chosen by the population.
+	if not person.is_empty():
+		match str(person.get("activity", "")):
+			"travel":
+				activity = "travel_work"
+			"work":
+				activity = "work"
+			"leisure", "out":
+				activity = "leisure"
+			"home":
+				activity = "home"
 	match activity:
 		"home":
 			_go_to(home_building, false)
@@ -150,6 +163,16 @@ func _on_wait_done() -> void:
 	_path = city.find_path(position, city.door_front(_target))
 	_path_index = 0
 	_state = "walking" if not _path.is_empty() else "inside"
+
+## Takes the data of a simulated person and walks with that life.
+func apply_person(data: Dictionary, home: Dictionary, work: Dictionary, leisure: Dictionary) -> void:
+	person = data
+	person_id = int(data.get("id", -1))
+	setup(city, home, work, leisure, str(data.get("name", "A person")), str(data.get("job", "")),
+			City.LOOKS[int(data.get("skin", 0)) % City.LOOKS.size()],
+			City.SHIRTS[int(data.get("shirt", 0)) % City.SHIRTS.size()])
+	_inside_building = home
+	_hour = -1
 
 func say_line() -> String:
 	return lines[randi() % lines.size()]

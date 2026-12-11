@@ -17,6 +17,9 @@ const DayNightScript = preload("res://scripts/daynight.gd")
 const AmbienceScript = preload("res://scripts/ambience.gd")
 const WeatherScript = preload("res://scripts/ui/weather_fx.gd")
 const City = preload("res://data/city.gd")
+const PopulationScript = preload("res://scripts/population.gd")
+const CityState = preload("res://scripts/city_state.gd")
+const PERSON_NODES := 28
 
 var city: Node2D
 var player: Node2D
@@ -29,8 +32,12 @@ var death_screen: CanvasLayer
 var phone: CanvasLayer
 var map_panel: CanvasLayer
 var clock: RefCounted
+var population: RefCounted
 var people: Array = []
 var cars: Array = []
+var _sim_rng := RandomNumberGenerator.new()
+var _people_timer := 0.0
+var _sim_hour := -1
 
 var _near_name := ""
 var _refresh_timer := 0.0
@@ -44,6 +51,8 @@ func _ready() -> void:
 
 	city = WorldScene.instantiate()
 	add_child(city)
+	# The seed of the life moves the streets, the buildings and the people.
+	city.build(GameState.life.seed)
 
 	player = PlayerScene.instantiate()
 	player.world = city
@@ -72,7 +81,8 @@ func _ready() -> void:
 	ambience.z_index = 3
 	city.add_child(ambience)
 
-	_spawn_people()
+	_setup_population()
+	_spawn_person_nodes()
 	_spawn_cars()
 
 	var ui_layer := CanvasLayer.new()
@@ -123,12 +133,15 @@ func _ready() -> void:
 	phone.closed.connect(_on_panel_closed)
 	phone.save_requested.connect(func() -> void: GameState.save_game())
 	phone.settings_changed.connect(_refresh)
+	phone.event_chosen.connect(_on_event_chosen)
 
 	death_screen = DeathScreenScript.new()
 	death_screen.name = "DeathScreen"
 	add_child(death_screen)
 	death_screen.new_life_pressed.connect(_on_new_life)
+	death_screen.same_seed_pressed.connect(_on_same_seed)
 
+	_apply_people()
 	if GameState.life.dead:
 		_show_death()
 
@@ -145,6 +158,13 @@ func _process(delta: float) -> void:
 		if hour_value == 2 and _last_hour != 2:
 			_sleep_now()
 		_last_hour = hour_value
+		if hour_value != _sim_hour:
+			_sim_hour = hour_value
+			_simulate_hour(hour_value)
+		_people_timer += delta
+		if _people_timer > 0.6:
+			_people_timer = 0.0
+			_apply_people()
 		_district_timer += delta
 		if _district_timer > 1.0:
 			_district_timer = 0.0
@@ -163,6 +183,7 @@ func _check_district() -> void:
 	if district.is_empty():
 		return
 	var district_id := str(district["id"])
+	GameState.life.current_district = district_id
 	if not GameState.life.visited_districts.has(district_id):
 		GameState.life.visited_districts.append(district_id)
 		hud.show_message("New district", str(district["name"]), 3.0)
@@ -194,30 +215,63 @@ func _nearest_person(world_pos: Vector2, max_distance: float) -> Node:
 
 # ---------------------------------------------------------------- people and cars
 
-func _spawn_people() -> void:
-	var homes: Array = city.buildings_by_kind("home") + city.buildings_by_kind("motel")
-	var workplaces: Array = []
-	for kind in ["shop", "office", "factory", "bank", "mall", "school", "hospital", "restaurant", "library"]:
-		workplaces += city.buildings_by_kind(kind)
-	var leisure: Array = city.buildings_by_kind("park") + city.buildings_by_kind("bar") + city.buildings_by_kind("mall")
-	if homes.is_empty() or workplaces.is_empty() or leisure.is_empty():
-		return
-	for i in range(40):
+func _setup_population() -> void:
+	population = PopulationScript.new()
+	population.setup(GameState.life.seed, city.buildings, city.districts)
+	if not GameState.life.population_data.is_empty():
+		population.from_dict(GameState.life.population_data)
+	GameState.population = population
+	_sim_rng.seed = GameState.life.seed * 31 + 7
+
+## Only a few people get a node. The others live on the cheap simulation.
+func _spawn_person_nodes() -> void:
+	for i in range(PERSON_NODES):
 		var npc = NpcScript.new()
-		var home: Dictionary = homes[i % homes.size()]
-		var work: Dictionary = workplaces[i % workplaces.size()]
-		var fun_place: Dictionary = leisure[i % leisure.size()]
-		var person_name := "%s %s" % [City.FIRST_NAMES[i % City.FIRST_NAMES.size()],
-				City.LAST_NAMES[i % City.LAST_NAMES.size()]]
-		npc.setup(city, home, work, fun_place, person_name, str(work["name"]),
-				City.LOOKS[i % City.LOOKS.size()], City.SHIRTS[i % City.SHIRTS.size()])
 		npc.z_index = 2
-		npc.uses_bus = i % 4 == 0
+		npc.visible = false
+		npc.city = city
 		npc.life = GameState.life
 		city.add_child(npc)
 		people.append(npc)
-		if not GameState.life.contacts.any(func(c): return str(c["name"]) == person_name):
-			GameState.life.add_contact(person_name, str(work["name"]), str(home["name"]))
+
+## Binds the nearest simulated people to the drawn nodes.
+func _apply_people() -> void:
+	if population == null or people.is_empty():
+		return
+	var nearest: Array = population.nearby(player.position, people.size(), 1100.0)
+	for i in range(people.size()):
+		var npc: Node2D = people[i]
+		if i >= nearest.size():
+			npc.visible = false
+			npc.person = {}
+			npc.person_id = -1
+			continue
+		var id := int(nearest[i]["id"])
+		var data: Dictionary = population.person(id)
+		if data.is_empty():
+			continue
+		if npc.person_id != id:
+			var home: Dictionary = city.buildings[int(data["home"])]
+			var work: Dictionary = city.buildings[int(data["work"])]
+			var fun_place: Dictionary = city.buildings[int(data["fun"])]
+			npc.apply_person(data, home, work, fun_place)
+			npc.position = city.door_front(home)
+			npc.uses_bus = id % 4 == 0
+		npc.person = data
+		npc.visible = true
+
+func _simulate_hour(hour_value: int) -> void:
+	if population == null:
+		return
+	var result: Dictionary = population.tick_hour(hour_value, GameState.life.day, _sim_rng)
+	for change in result.get("changes", []):
+		CityState.add_news(GameState.life.city, GameState.life.day, str(change.get("text", "")))
+		if str(change.get("kind", "")) == "choice" and hour_value >= 18:
+			hud.show_message("City life", str(change.get("text", "")), 3.0)
+
+func _sync_population() -> void:
+	if population != null:
+		GameState.life.population_data = population.to_dict()
 
 func _spawn_cars() -> void:
 	var routes := [
@@ -268,17 +322,49 @@ func _use_action() -> void:
 		_greet(person)
 
 func _greet(person: Node) -> void:
+	if person.person_id < 0 or population == null:
+		return
+	var talk: Dictionary = population.talk(person.person_id, GameState.life.first_name,
+			GameState.life.job, GameState.life.day)
+	if GameState.life.friendship_of(person.person_name) == 0:
+		GameState.life.add_contact(person.person_name, person.job_name,
+				str(person.home_building.get("name", "Home")))
 	var result: Dictionary = GameState.life.greet(person.person_name)
-	var line: String = person.say_line()
-	if bool(result.get("ok", false)):
-		hud.show_message(person.person_name, "%s\nFriend %d" % [line, int(result["friendship"])], 3.5)
-	else:
-		hud.show_message(person.person_name, line, 3.0)
+	population.remember_player(person.person_id, "You said hello to me.", 1, GameState.life.day)
+	var body := str(talk.get("line", "Hello."))
+	var extra := str(talk.get("extra", ""))
+	if not extra.is_empty():
+		body += "\n" + extra
+	body += "\nFriend %d  Mood %d" % [int(result.get("friendship", 0)), int(talk.get("mood", 50))]
+	hud.show_message(person.person_name, body, 3.5)
+	_refresh()
+
+func _on_event_chosen(result: Dictionary) -> void:
+	if population == null:
+		return
+	var value := 1
+	if int(result.get("money", 0)) < 0:
+		value = -1
+	var best := 99999.0
+	var best_id := -1
+	for node in people:
+		if not node.visible:
+			continue
+		var distance: float = node.position.distance_to(player.position)
+		if distance < best:
+			best = distance
+			best_id = int(node.person_id)
+	if best_id >= 0:
+		population.remember_player(best_id, str(result.get("text", "")), value, GameState.life.day)
+	GameState.save_game()
 	_refresh()
 
 func _open_door(building: Dictionary) -> void:
 	get_tree().paused = true
 	hud.set_prompt("")
+	if CityState.is_closed(GameState.life.city, str(building["name"]), GameState.life.day):
+		screens.show_closed(building, "The city news says this place is closed for a few days.")
+		return
 	screens.open(building)
 
 # ---------------------------------------------------------------- day and panels
@@ -291,6 +377,7 @@ func _sleep_now() -> void:
 	if get_tree().paused and not door_panel.is_open():
 		return
 	get_tree().paused = true
+	_sync_population()
 	var summary: Dictionary = GameState.next_day()
 	_refresh()
 	if GameState.life.dead:
@@ -312,6 +399,7 @@ func _open_map() -> void:
 
 func _on_panel_closed() -> void:
 	get_tree().paused = false
+	_sync_population()
 	GameState.save_game()
 	_refresh()
 
@@ -320,7 +408,7 @@ func _on_life_changed() -> void:
 	_refresh()
 
 func _travel(district_id: String) -> void:
-	var district: Dictionary = City.get_district(district_id)
+	var district: Dictionary = city.district_by_id(district_id)
 	if district.is_empty():
 		return
 	var r: Array = district["rect"]
@@ -339,3 +427,12 @@ func _on_new_life() -> void:
 	GameState.delete_save()
 	get_tree().paused = false
 	get_tree().change_scene_to_file("res://scenes/title.tscn")
+
+## Starts again with the same seed: the same city and the same people.
+func _on_same_seed(seed_value: int) -> void:
+	var old_name: String = GameState.life.first_name
+	var old_background: String = GameState.life.background
+	GameState.delete_save()
+	GameState.new_game(old_name, old_background, seed_value)
+	get_tree().paused = false
+	get_tree().reload_current_scene()

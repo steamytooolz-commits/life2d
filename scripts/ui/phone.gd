@@ -4,8 +4,10 @@ extends CanvasLayer
 signal closed
 signal settings_changed
 signal save_requested
+signal event_chosen(result: Dictionary)
 
-const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "Settings"]
+const CityState = preload("res://scripts/city_state.gd")
+const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Settings"]
 
 var life: RefCounted
 var _root: Control
@@ -129,10 +131,25 @@ func _select(tab_name: String) -> void:
 			_show_tasks()
 		"Awards":
 			_show_awards()
+		"News":
+			_show_news()
 		"Settings":
 			_show_settings()
 
 func _show_life() -> void:
+	if not life.pending_event.is_empty():
+		_label(_content, "A moment in your life", 18, Color("f6e7c8"))
+		var event_text := _label(_content, str(life.pending_event.get("text", "")), 16, Color("eef1f5"))
+		event_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		var choices: Array = life.pending_event.get("choices", [])
+		for i in range(choices.size()):
+			var choice: Dictionary = choices[i]
+			var index := i
+			_button(_content, str(choice.get("text", "Choose")), func() -> void: _choose_event(index), Color("33506b"))
+		var divider := ColorRect.new()
+		divider.color = Color("3d4b5c")
+		divider.custom_minimum_size = Vector2(0, 2)
+		_content.add_child(divider)
 	var columns := HBoxContainer.new()
 	columns.add_theme_constant_override("separation", 10)
 	_content.add_child(columns)
@@ -225,6 +242,29 @@ func _show_awards() -> void:
 	else:
 		for award in life.achievements:
 			_label(_content, "- " + str(award), 16, Color("c9d1db"))
+
+func _choose_event(index: int) -> void:
+	var result: Dictionary = life.choose_event(index)
+	event_chosen.emit(result)
+	save_requested.emit()
+	_select("Life")
+	_label(_content, str(result.get("text", "")), 16, Color("8ee0a0"))
+
+func _show_news() -> void:
+	var city: Dictionary = life.city
+	_row(_content, "Public mood", "%d" % int(round(float(city.get("public_mood", 50.0)))))
+	_row(_content, "Pay level", "%d%%" % int(round(float(city.get("pay_index", 1.0)) * 100.0)))
+	_row(_content, "Prices", "%d%%" % int(round(float(city.get("price_index", 1.0)) * 100.0)))
+	_row(_content, "People speak of you", "%d" % life.reputation)
+	_label(_content, CityState.quote(city, life.reputation), 16, Color("f6e7c8"))
+	_label(_content, "City news", 16, Color("8d99a8"))
+	var news: Array = city.get("news", [])
+	if news.is_empty():
+		_label(_content, "Nothing has happened yet.", 16, Color("c9d1db"))
+		return
+	for i in range(news.size() - 1, maxi(-1, news.size() - 13), -1):
+		var item := _label(_content, "- " + str(news[i]), 16, Color("c9d1db"))
+		item.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 func _show_settings() -> void:
 	_label(_content, "Day length", 16, Color("8d99a8"))

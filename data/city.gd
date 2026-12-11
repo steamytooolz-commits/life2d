@@ -73,9 +73,11 @@ const BUILDING_LIST := [
 
 ## Finds free ground in a district and returns the building rect.
 static func _find_spot(tiles: PackedByteArray, district_rect: Rect2i, w: int, h: int,
-		used: PackedByteArray) -> Rect2i:
-	for y in range(district_rect.position.y + 1, district_rect.end.y - h - 1, h + 2):
-		for x in range(district_rect.position.x + 1, district_rect.end.x - w - 1, w + 3):
+		used: PackedByteArray, rng: RandomNumberGenerator) -> Rect2i:
+	var offset_x := rng.randi_range(0, 3)
+	var offset_y := rng.randi_range(0, 3)
+	for y in range(district_rect.position.y + 1 + offset_y, district_rect.end.y - h - 1, h + 2):
+		for x in range(district_rect.position.x + 1 + offset_x, district_rect.end.x - w - 1, w + 3):
 			var free := true
 			for ty in range(y - 1, y + h + 1):
 				for tx in range(x - 1, x + w + 1):
@@ -98,62 +100,75 @@ static func _find_spot(tiles: PackedByteArray, district_rect: Rect2i, w: int, h:
 				return Rect2i(x, y, w, h)
 	return Rect2i(0, 0, 0, 0)
 
-static func build() -> Dictionary:
+## Builds the whole city. The seed moves the streets, district sizes, the river
+## and every building, so no two lives share one city.
+static func build(seed_value: int = 0) -> Dictionary:
+	var city_seed: int = seed_value if seed_value != 0 else 12345
+	var rng := RandomNumberGenerator.new()
+	rng.seed = city_seed
+	var roads: Array = _make_roads(rng)
+	var districts: Array = _make_districts(rng)
+	var river_x: int = RIVER_X + rng.randi_range(-1, 1)
+
 	var tiles := PackedByteArray()
 	tiles.resize(SIZE * SIZE)
 	tiles.fill(Tile.GRASS)
 
 	# District ground: concrete downtown, sand at the docks, dirt in the estate.
-	for district in DISTRICTS:
+	for district in districts:
 		var r: Array = district["rect"]
 		var rect := Rect2i(r[0], r[1], r[2], r[3])
 		var ground := Tile.GRASS
 		match district["id"]:
 			"downtown", "market":
 				ground = Tile.PLAZA
-			"industrial":
-				ground = Tile.SAND
-			"docks":
+			"industrial", "docks":
 				ground = Tile.SAND
 		_fill(tiles, rect, ground)
 
 	# Roads on the grid.
-	for line in ROAD_LINES:
+	for value in roads:
+		var line: int = int(value)
 		_fill(tiles, Rect2i(0, line, SIZE, 2), Tile.ROAD)
 		_fill(tiles, Rect2i(line, 0, 2, SIZE), Tile.ROAD)
 	# Pavements beside every road.
-	for line in ROAD_LINES:
+	for value in roads:
+		var line: int = int(value)
 		for offset in [-1, 2]:
 			_soft_fill(tiles, Rect2i(0, line + offset, SIZE, 1), Tile.PAVE)
 			_soft_fill(tiles, Rect2i(line + offset, 0, 1, SIZE), Tile.PAVE)
 
 	# The river, with a lake in the park.
-	_fill(tiles, Rect2i(RIVER_X, 0, RIVER_W, SIZE), Tile.WATER)
-	for y in range(13, 27):
-		for x in range(50, 70):
-			var dx := (x - 60.0) / 10.0
-			var dy := (y - 20.0) / 7.0
+	_fill(tiles, Rect2i(river_x, 0, RIVER_W, SIZE), Tile.WATER)
+	var lake_x := 60 + rng.randi_range(-3, 3)
+	var lake_y := 20 + rng.randi_range(-2, 2)
+	for y in range(lake_y - 8, lake_y + 8):
+		for x in range(lake_x - 11, lake_x + 11):
+			var dx: float = (x - lake_x) / 10.0
+			var dy: float = (y - lake_y) / 7.0
 			if dx * dx + dy * dy < 1.0:
 				tiles[y * SIZE + x] = Tile.WATER # lake in the park
 
 	# Two bridges where the roads cross the river.
-	for line in [40, 84]:
-		_fill(tiles, Rect2i(RIVER_X, line, RIVER_W, 2), Tile.BRIDGE)
-		_fill(tiles, Rect2i(RIVER_X, line - 1, RIVER_W, 1), Tile.PAVE)
-		_fill(tiles, Rect2i(RIVER_X, line + 2, RIVER_W, 1), Tile.PAVE)
+	for index in [1, 3]:
+		var line: int = int(roads[index])
+		_fill(tiles, Rect2i(river_x, line, RIVER_W, 2), Tile.BRIDGE)
+		_fill(tiles, Rect2i(river_x, line - 1, RIVER_W, 1), Tile.PAVE)
+		_fill(tiles, Rect2i(river_x, line + 2, RIVER_W, 1), Tile.PAVE)
 
 	# Buildings.
 	var buildings: Array = []
 	var used := PackedByteArray()
 	used.resize(SIZE * SIZE)
 	for def in BUILDING_LIST:
-		var district := get_district(str(def["district"]))
+		var district := _district_in(districts, str(def["district"]))
 		var r2: Array = district["rect"]
 		var district_rect := Rect2i(r2[0], r2[1], r2[2], r2[3])
-		var rect := _find_spot(tiles, district_rect, int(def["w"]), int(def["h"]), used)
+		var rect := _find_spot(tiles, district_rect, int(def["w"]), int(def["h"]), used, rng)
 		if rect.size.x == 0:
 			# The district is full: use any free ground in the city.
-			rect = _find_spot(tiles, Rect2i(1, 1, SIZE - 2, SIZE - 2), int(def["w"]), int(def["h"]), used)
+			rect = _find_spot(tiles, Rect2i(1, 1, SIZE - 2, SIZE - 2),
+					int(def["w"]), int(def["h"]), used, rng)
 		if rect.size.x == 0:
 			continue
 		_fill(tiles, rect, Tile.BUILDING)
@@ -170,20 +185,48 @@ static func build() -> Dictionary:
 			"district": def["district"],
 		})
 
-	# Make sure the player's home has a front pavement.
 	return {
 		"tiles": tiles,
 		"buildings": buildings,
-		"props": _make_props(tiles),
-		"districts": DISTRICTS,
+		"props": _make_props(tiles, roads, rng),
+		"districts": districts,
+		"roads": roads,
+		"seed": city_seed,
 	}
 
-static func _make_props(tiles: PackedByteArray) -> Array:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 777
+## Jitters the street grid from the seed, but keeps the lines in order.
+static func _make_roads(rng: RandomNumberGenerator) -> Array:
+	var roads: Array = []
+	for base in ROAD_LINES:
+		var line: int = int(base) + rng.randi_range(-1, 1)
+		if not roads.is_empty() and line <= int(roads[roads.size() - 1]) + 8:
+			line = int(roads[roads.size() - 1]) + 8
+		roads.append(mini(line, SIZE - 14))
+	return roads
+
+## Moves and resizes each district a little, so the map is never the same.
+static func _make_districts(rng: RandomNumberGenerator) -> Array:
+	var out: Array = []
+	for base in DISTRICTS:
+		var r: Array = base["rect"]
+		var x: int = clampi(int(r[0]) + rng.randi_range(-1, 1), 0, SIZE - 26)
+		var y: int = clampi(int(r[1]) + rng.randi_range(-1, 1), 0, SIZE - 26)
+		var w: int = clampi(int(r[2]) + rng.randi_range(-2, 2), 26, SIZE - x)
+		var h: int = clampi(int(r[3]) + rng.randi_range(-2, 2), 26, SIZE - y)
+		out.append({"id": str(base["id"]), "name": str(base["name"]), "rect": [x, y, w, h]})
+	return out
+
+static func _district_in(list: Array, district_id: String) -> Dictionary:
+	for district in list:
+		if str(district["id"]) == district_id:
+			return district
+	return {}
+
+static func _make_props(tiles: PackedByteArray, roads: Array, rng: RandomNumberGenerator) -> Array:
 	var props: Array = []
 	# Street lamps and bins along the pavements.
-	for line in ROAD_LINES:
+	for value in roads:
+		var line: int = int(value)
 		for x in range(2, SIZE - 2, 7):
 			_add_prop(props, tiles, x, line - 1, "lamp")
 			_add_prop(props, tiles, SIZE - 9 - line, x, "lamp")
@@ -207,9 +250,10 @@ static func _make_props(tiles: PackedByteArray) -> Array:
 		else:
 			props.append({"kind": "busstop", "tile": Vector2i(tx, ty)})
 	# Parked cars along a few roads.
-	for line in ROAD_LINES:
+	for value in roads:
+		var line: int = int(value)
 		for x in range(6, SIZE - 6, 19):
-			props.append({"kind": "parked_car", "tile": Vector2i(x, line)})
+			props.append({"kind": "parked_car","tile": Vector2i(x, line)})
 	return props
 
 static func _add_prop(props: Array, tiles: PackedByteArray, x: int, y: int, kind: String) -> void:
