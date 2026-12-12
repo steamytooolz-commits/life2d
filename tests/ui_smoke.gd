@@ -1,6 +1,8 @@
 extends SceneTree
 ## Headless UI smoke test: opens each card, checks font sizes and clipping.
 
+const Economy = preload("res://data/economy.gd")
+
 var _problems := 0
 
 func _init() -> void:
@@ -23,13 +25,37 @@ func _run() -> void:
 	print("MAP BUILD: %.1f ms" % (main.city.build_usec / 1000.0))
 	print("PEOPLE: %d" % main.people.size())
 
+	for i in range(4):
+		Economy.tick_day(state.life.city, state.life.day + i, RandomNumberGenerator.new(), state.life.weather)
 	main._open_phone()
 	await process_frame
-	for tab in ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Settings"]:
+	for tab in ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Politics", "Economy", "Settings"]:
 		main.phone._select(tab)
 		await process_frame
 		_check(main.phone, "phone " + tab)
 	print("PHONE TEXTS: %d" % _texts(main.phone).size())
+	# Politics at 18: join, speak, and open the laws page.
+	state.life.age = 18
+	state.life.add_need("energy", 100.0)
+	main.phone._do_join_party("workers")
+	await process_frame
+	main.phone._do_speech("park")
+	await process_frame
+	_check(main.phone, "phone politics campaign")
+	state.life.political["stage"] = 3
+	state.life.political_funds = 400
+	main.phone._select("Politics")
+	await process_frame
+	_check(main.phone, "phone politics in office")
+	state.life.political["stage"] = 6
+	main.phone._select("Politics")
+	await process_frame
+	_check(main.phone, "phone politics president")
+	main.phone._select("Economy")
+	await process_frame
+	_check(main.phone, "phone economy with history")
+	print("POLITICS UI: %s, support %.0f, funds %d" % [state.life.political_stage_name(), state.life.political_support(), state.life.political_funds])
+	print("ECONOMY UI: bread $%d, inflation %+d%%, history %d" % [Economy.price_int(state.life.city, "bread"), Economy.inflation_percent(state.life.city), Economy.history(state.life.city).size()])
 	main.phone.close()
 	await create_timer(0.3).timeout
 

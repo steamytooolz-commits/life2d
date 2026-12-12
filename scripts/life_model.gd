@@ -11,6 +11,8 @@ const Crime = preload("res://data/crime.gd")
 const Jobs = preload("res://data/jobs.gd")
 const JobCatalog = preload("res://data/job_catalog.gd")
 const Gigs = preload("res://data/gigs.gd")
+const Economy = preload("res://data/economy.gd")
+const Politics = preload("res://data/politics.gd")
 const Homes = preload("res://data/homes.gd")
 const ShopItems = preload("res://data/shop_items.gd")
 const CityState = preload("res://scripts/city_state.gd")
@@ -20,7 +22,7 @@ const MIN_STAT := 0.0
 const MAX_STAT := 100.0
 const MAX_LOG := 10
 const MAX_MOMENTS := 10
-const SAVE_VERSION := 6
+const SAVE_VERSION := 7
 const PARENT_JOBS := ["Shop helper", "Factory worker", "Nurse", "Teacher", "Office clerk",
 	"Driver", "Cook", "Cleaner", "Guard", "Bank clerk"]
 const PARENT_TRAITS := ["kind", "greedy", "shy", "loud", "honest", "sneaky", "funny", "strict"]
@@ -184,6 +186,12 @@ var gig_done := 0
 var gig_active: Dictionary = {}
 var gig_kind_counts := {"ride": 0, "food": 0, "moving": 0, "cleaning": 0}
 
+# Politics. Campaign money is separate from the wallet.
+var goods_stock := {"bread": 0, "milk": 0, "coffee": 0}
+var political: Dictionary = Politics.new_state()
+var political_funds := 0
+var political_record: Array[String] = []
+
 # Crime, the law and the body.
 var traits: Array = []
 var stolen_goods: Array = []
@@ -291,6 +299,10 @@ func start(player_name: String, family_background: String) -> void:
 	gig_done = 0
 	gig_active = {}
 	gig_kind_counts = {"ride": 0, "food": 0, "moving": 0, "cleaning": 0}
+	political = Politics.new_state()
+	political_funds = 0
+	political_record.clear()
+	goods_stock = {"bread": 0, "milk": 0, "coffee": 0}
 	traits.clear()
 	stolen_goods.clear()
 	record.clear()
@@ -315,6 +327,7 @@ func start(player_name: String, family_background: String) -> void:
 	crime_context = {}
 	city = {}
 	CityState.ensure(city)
+	Economy.ensure(city)
 	moments.clear()
 	log_lines.clear()
 	grade_points = clampf(get_stat("smarts") * 0.8, 0.0, 100.0)
@@ -634,10 +647,23 @@ func refresh_job_list(force: bool = false) -> bool:
 		return false
 	job_week = week
 	job_listings.clear()
-	for job_id in JobCatalog.weekly_ids(seed, week):
+	var base_ids: Array = JobCatalog.weekly_ids(seed, week)
+	for job_id in base_ids:
 		var job: Dictionary = JobCatalog.get_job(str(job_id))
 		if not job.is_empty():
 			job_listings.append(JobCatalog.listing_for(job, seed, week))
+	# A boom opens two extra jobs. A recession marks some jobs as closed in the UI.
+	if Economy.cycle(city) == "boom":
+		var added := 0
+		for job in JobCatalog.all():
+			if added >= 2:
+				break
+			if base_ids.has(str(job["id"])):
+				continue
+			var extra: Dictionary = JobCatalog.listing_for(job, seed, week)
+			extra["boom"] = true
+			job_listings.append(extra)
+			added += 1
 	return true
 
 func weekly_jobs() -> Array:
@@ -789,6 +815,8 @@ func work_shift_at(place_kind: String, rng: RandomNumberGenerator) -> Dictionary
 		return {"ok": false, "reason": "This is not your workplace."}
 	if shift_done:
 		return {"ok": false, "reason": "You already worked today."}
+	if not Economy.job_open(city, str(job["id"])):
+		return {"ok": false, "reason": "This workplace is closed in the recession."}
 	var now: float = minutes / 60.0
 	var start := float(job["start"])
 	if now < start - 0.5:
@@ -800,7 +828,7 @@ func work_shift_at(place_kind: String, rng: RandomNumberGenerator) -> Dictionary
 		shift_warnings += 1
 	shift_done = true
 	shifts_worked += 1
-	var pay := JobCatalog.shift_pay(job, int(now))
+	var pay := int(round(float(JobCatalog.shift_pay(job, int(now))) * Economy.wage_index(city)))
 	money += pay
 	advance_clock(float(job["len"]) * 60.0)
 	add_need("energy", -12.0 - float(job["len"]))
@@ -1079,12 +1107,16 @@ func buy_item(item_id: String) -> Dictionary:
 		return {"ok": false, "reason": "There is no such item."}
 	if age < int(item["min_age"]):
 		return {"ok": false, "reason": "You must be %d for this." % int(item["min_age"])}
-	if money < int(item["price"]):
-		return {"ok": false, "reason": "You need $%d." % int(item["price"])}
-	money -= int(item["price"])
+	var price: int = ShopItems.price_for(item, city)
+	if money < price:
+		return {"ok": false, "reason": "You need $%d." % price}
+	money -= price
 	var item_stats: Dictionary = item["stats"]
 	for key in item_stats:
-		add_stat(key, float(item_stats[key]))
+		if needs.has(key):
+			add_need(key, float(item_stats[key]))
+		else:
+			add_stat(key, float(item_stats[key]))
 	if not inventory.has(str(item["name"])):
 		inventory.append(str(item["name"]))
 	if bool(item.get("coat", false)):
@@ -1419,6 +1451,413 @@ func repay_loan(amount: int) -> Dictionary:
 		unlock("Free of debt")
 	return {"ok": true, "reason": "You paid $%d. You still owe $%d." % [paid, loan]}
 
+# ---------------------------------------------------------------- politics
+
+func political_stage() -> int:
+	return int(political.get("stage", 0))
+
+func political_stage_name() -> String:
+	return Politics.stage_name(political_stage())
+
+func political_party() -> Dictionary:
+	return Politics.party(str(political.get("party", "")))
+
+func political_party_name() -> String:
+	var data := political_party()
+	return str(data.get("name", "No party"))
+
+func political_days_to_election() -> int:
+	return maxi(0, int(political.get("election_day", day)) - day)
+
+func in_campaign() -> bool:
+	return political_stage() >= 1 and political_days_to_election() <= 28
+
+func political_approval() -> float:
+	return float(political.get("approval", 50.0))
+
+func political_support() -> float:
+	return float(political.get("support", 20.0))
+
+func political_heat() -> float:
+	return float(political.get("scandal_heat", 0.0))
+
+func join_party(party_id: String) -> Dictionary:
+	if age < 18:
+		return {"ok": false, "reason": "You must be 18 to enter politics."}
+	if political_stage() != 0:
+		return {"ok": false, "reason": "You are already in politics."}
+	var data := Politics.party(party_id)
+	if data.is_empty():
+		return {"ok": false, "reason": "Choose a party first."}
+	political["stage"] = 1
+	political["party"] = party_id
+	political["support"] = float(data["support"])
+	political["approval"] = 50.0
+	political["election_day"] = day + 28
+	political["last_result"] = {}
+	political_funds = 250
+	add_log_line("You joined the %s." % str(data["name"]))
+	add_moment("You joined the %s as a volunteer." % str(data["name"]))
+	return {"ok": true, "reason": "You joined the %s as a volunteer. The first election is on day %d." % [str(data["name"]), day + 28]}
+
+## A campaign action: speech, ad, door knocking, promise or fund raising.
+func do_campaign_action(action: String, extra: String = "") -> Dictionary:
+	if political_stage() < 1:
+		return {"ok": false, "reason": "Join a party first."}
+	if not in_campaign():
+		return {"ok": false, "reason": "The campaign period is closed."}
+	if dead:
+		return {"ok": false, "reason": "You are dead."}
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed + day * 17 + int(political.get("campaign_actions", 0))
+	match action:
+		"speech":
+			var spot := Politics.SPEECH_SPOTS[0]
+			for item in Politics.SPEECH_SPOTS:
+				if str(item["id"]) == extra:
+					spot = item
+			if get_need("energy") < 10.0:
+				return {"ok": false, "reason": "You are too tired to speak."}
+			add_need("energy", -10.0)
+			advance_clock(90.0)
+			var gain := float(spot["support"]) + rng.randf_range(-1.0, 2.0) + political_approval() / 100.0
+			if weather == "storm":
+				gain -= 3.0
+			political["support"] = clampf(political_support() + gain, 0.0, 100.0)
+			political["campaign_actions"] = int(political.get("campaign_actions", 0)) + 1
+			add_log_line("You spoke at the %s. Support %+.1f." % [str(spot["name"]), gain])
+			return {"ok": true, "support": snappedf(gain, 0.1), "reason": "You spoke to %s at the %s. Support %+.1f." % [str(spot["crowd"]), str(spot["name"]), gain]}
+		"ad":
+			if political_funds < 80:
+				return {"ok": false, "reason": "You need $80 in campaign money."}
+			political_funds -= 80
+			political["ads"] = int(political.get("ads", 0)) + 1
+			political["support"] = clampf(political_support() + 4.0 + rng.randf_range(-1.0, 2.0), 0.0, 100.0)
+			political["campaign_actions"] = int(political.get("campaign_actions", 0)) + 1
+			return {"ok": true, "reason": "Your ad ran on the city radio. Support rose. Campaign money left: $%d." % political_funds}
+		"door":
+			if get_need("energy") < 8.0:
+				return {"ok": false, "reason": "You are too tired to knock on doors."}
+			add_need("energy", -8.0)
+			advance_clock(70.0)
+			political["doors"] = int(political.get("doors", 0)) + 1
+			political["campaign_actions"] = int(political.get("campaign_actions", 0)) + 1
+			political["support"] = clampf(political_support() + 3.0 + rng.randf_range(-1.0, 1.0), 0.0, 100.0)
+			return {"ok": true, "reason": "You knocked on doors and met real voters. Support rose."}
+		"fundraise":
+			var gift := 120 + rng.randi_range(0, 80)
+			political_funds += gift
+			political["donors"] = int(political.get("donors", 0)) + 1
+			political["donor_offer"] = 1
+			return {"ok": true, "reason": "A donor gave $%d to your campaign. A favour may be asked later." % gift}
+		_:
+			return {"ok": false, "reason": "There is no such campaign action."}
+
+func make_promise(promise_id: String) -> Dictionary:
+	if political_stage() < 1:
+		return {"ok": false, "reason": "Join a party first."}
+	var data := Politics.promise(promise_id)
+	if data.is_empty():
+		return {"ok": false, "reason": "There is no such promise."}
+	var promises: Array = political.get("promises", [])
+	if promises.has(promise_id):
+		return {"ok": false, "reason": "You already made that promise."}
+	promises.append(promise_id)
+	political["promises"] = promises
+	political["support"] = clampf(political_support() + float(data["support"]), 0.0, 100.0)
+	political["approval"] = clampf(political_approval() + float(data["approval"]), 0.0, 100.0)
+	return {"ok": true, "reason": "You promised: %s." % str(data["text"])}
+
+func accept_donor() -> Dictionary:
+	if political_stage() < 1:
+		return {"ok": false, "reason": "You have no campaign."}
+	political_funds += 200
+	political["donor_offer"] = 0
+	political["scandal_heat"] = minf(100.0, political_heat() + 8.0)
+	political["approval"] = clampf(political_approval() - 1.0, 0.0, 100.0)
+	add_log_line("You took a donor's money. People will remember.")
+	return {"ok": true, "reason": "You took $200 of campaign money. The donor wants a favour later."}
+
+func refuse_donor() -> Dictionary:
+	political["donor_offer"] = 0
+	political["support"] = clampf(political_support() - 1.0, 0.0, 100.0)
+	return {"ok": true, "reason": "You refused the donor. Your campaign is clean, but poorer."}
+
+## A donor asks for a favour and offers your own money, not campaign money.
+func take_bribe(amount: int = 300) -> Dictionary:
+	if political_stage() < 2:
+		return {"ok": false, "reason": "No one bribes a volunteer."}
+	money += amount
+	political["bribe_offer"] = 0
+	political["scandal_heat"] = minf(100.0, political_heat() + 18.0)
+	political["approval"] = clampf(political_approval() - 3.0, 0.0, 100.0)
+	political_funds = maxi(0, political_funds)
+	add_log_line("You took a bribe of $%d." % amount)
+	return {"ok": true, "reason": "You took $%d for yourself. Campaign money did not change. The risk rose." % amount}
+
+func refuse_bribe() -> Dictionary:
+	political["bribe_offer"] = 0
+	political["support"] = clampf(political_support() + 1.0, 0.0, 100.0)
+	return {"ok": true, "reason": "You refused the bribe. Your name stays clean."}
+
+func trigger_scandal(source: String = "A reporter found a payment") -> Dictionary:
+	political["scandal_heat"] = maxf(political_heat(), 78.0)
+	political["scandal_day"] = day
+	political["approval"] = clampf(political_approval() - 12.0, 0.0, 100.0)
+	political["support"] = clampf(political_support() - 6.0, 0.0, 100.0)
+	add_log_line("Scandal: %s." % source)
+	add_moment("A scandal hit your career: %s." % source)
+	return {"ok": true, "reason": "%s. Your approval fell." % source}
+
+## The player answers the press. A high heat can end the career.
+func answer_scandal(choice: String) -> Dictionary:
+	var heat := political_heat()
+	var reason := "You denied it. The story stays alive."
+	match choice:
+		"admit":
+			political["approval"] = clampf(political_approval() - 8.0, 0.0, 100.0)
+			political["support"] = clampf(political_support() - 5.0, 0.0, 100.0)
+			political["scandal_heat"] = maxf(0.0, heat - 25.0)
+			reason = "You admitted it. People respect honesty, but they are angry."
+		"cover":
+			money = maxi(0, money - 100)
+			political["scandal_heat"] = minf(100.0, heat + 12.0)
+			political["approval"] = clampf(political_approval() - 4.0, 0.0, 100.0)
+			reason = "You paid to cover it up. The risk rose."
+		_:
+			political["approval"] = clampf(political_approval() - 3.0, 0.0, 100.0)
+			political["scandal_heat"] = minf(100.0, heat + 5.0)
+	if political_heat() >= 70.0 and political_stage() >= 3:
+		fall_from_power("The scandal forced you out.")
+		return {"ok": true, "fell": true, "reason": reason + " You fell from power."}
+	return {"ok": true, "fell": false, "reason": reason}
+
+func rival_leak() -> Dictionary:
+	political["support"] = clampf(political_support() - 8.0, 0.0, 100.0)
+	political["approval"] = clampf(political_approval() - 4.0, 0.0, 100.0)
+	political["scandal_heat"] = minf(100.0, political_heat() + 10.0)
+	political["rival_leak_day"] = day
+	add_log_line("Your rival leaked a story about you.")
+	return {"ok": true, "reason": "Your rival leaked a story. Support and approval fell."}
+
+func hold_political_election(rng: RandomNumberGenerator = null, force: bool = false) -> Dictionary:
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.seed = seed + day * 31
+	var stage := political_stage()
+	if stage < 1:
+		return {"ok": false, "reason": "Join a party first."}
+	if not force and day < int(political.get("election_day", 0)):
+		return {"ok": false, "reason": "Election day is day %d." % int(political["election_day"])}
+	var result: Dictionary = Politics.election_result(political, city, rng, weather)
+	var old_stage := stage
+	political["last_result"] = result
+	if bool(result["won"]):
+		var next_stage := mini(6, stage + 1)
+		political["stage"] = next_stage
+		political["approval"] = 55.0
+		political["support"] = 45.0
+		political["seats"] = int(result["seats"]) if next_stage >= 4 else 0
+		political["scandal_heat"] = maxf(0.0, political_heat() - 15.0)
+		political["election_day"] = day + 1460
+		political_record.append("Won the %s election on day %d." % [Politics.stage_name(next_stage), day])
+		add_moment("You became %s." % Politics.stage_name(next_stage))
+	else:
+		political["election_day"] = day + 1460
+		political_record.append("Lost the election on day %d." % day)
+		if stage > 1:
+			political["stage"] = stage - 1
+		political["approval"] = clampf(political_approval() - 10.0, 0.0, 100.0)
+	var word := "won"
+	if not bool(result["won"]):
+		word = "lost"
+	CityState.add_news(city, day, "%s %s the election for %s." % [first_name, word, Politics.stage_name(political_stage()).to_lower()])
+	result["ok"] = true
+	result["old_stage"] = old_stage
+	result["new_stage"] = political_stage()
+	result["new_stage_name"] = political_stage_name()
+	if old_stage == 3:
+		result["seat_lines"] = Politics.seat_lines(float(result["share"]), political_party_name())
+	else:
+		result["seat_lines"] = []
+	return result
+
+## Drops one step. A mayor can become a council member again.
+func step_down(reason: String = "You lost your place.") -> Dictionary:
+	var stage := political_stage()
+	if stage <= 0:
+		return {"ok": false, "reason": "You are not in politics."}
+	political["stage"] = maxi(1, stage - 1)
+	political["approval"] = clampf(political_approval() - 8.0, 0.0, 100.0)
+	political_record.append("Stepped down from %s on day %d. %s" % [Politics.stage_name(stage), day, reason])
+	add_log_line(reason)
+	return {"ok": true, "reason": reason, "stage": political_stage()}
+
+func fall_from_power(reason: String) -> Dictionary:
+	var old_stage := political_stage()
+	political["stage"] = 0
+	political["approval"] = 35.0
+	political["support"] = 20.0
+	political["seats"] = 0
+	political["last_result"] = {}
+	political_funds = 0
+	political_record.append("Fell from %s on day %d. %s" % [Politics.stage_name(old_stage), day, reason])
+	add_moment("You fell from power: %s" % reason)
+	add_log_line("You fell from power. Your money and your record stay with you.")
+	return {"ok": true, "reason": "You fell from power. Your money and your record stay with you."}
+
+func pass_law(law_id: String) -> Dictionary:
+	if political_stage() < 2:
+		return {"ok": false, "reason": "You need a council seat to pass a law."}
+	var data := Politics.law(law_id)
+	if data.is_empty():
+		return {"ok": false, "reason": "There is no such law."}
+	var laws: Array = political.get("laws", [])
+	if laws.has(law_id):
+		return {"ok": false, "reason": "That law is already in force."}
+	var cost := int(data["cost"])
+	if political_funds < cost:
+		return {"ok": false, "reason": "You need $%d in campaign money." % cost}
+	political_funds -= cost
+	laws.append(law_id)
+	political["laws"] = laws
+	political["approval"] = clampf(political_approval() + float(data["approval"]), 0.0, 100.0)
+	city["laws_active"] = laws.duplicate()
+	_apply_law_to_city(law_id)
+	political_record.append("Passed the law: %s." % str(data["name"]))
+	add_log_line("You passed the law: %s." % str(data["name"]))
+	return {"ok": true, "reason": "The law passed: %s" % str(data["text"]), "law": data}
+
+func _apply_law_to_city(law_id: String) -> void:
+	CityState.ensure(city)
+	match law_id:
+		"tax_cut":
+			city["tax_rate"] = 0.18
+			city["public_mood"] = clampf(float(city["public_mood"]) + 3.0, 0.0, 100.0)
+		"tax_up":
+			city["tax_rate"] = 0.24
+			city["public_mood"] = clampf(float(city["public_mood"]) - 4.0, 0.0, 100.0)
+		"fund_hospital":
+			city["hospital_funded"] = true
+			city["public_mood"] = clampf(float(city["public_mood"]) + 4.0, 0.0, 100.0)
+		"build_homes":
+			city["homes_built"] = true
+			city["public_mood"] = clampf(float(city["public_mood"]) + 3.0, 0.0, 100.0)
+		"hire_police":
+			city["police_bonus"] = int(city.get("police_bonus", 0)) + 2
+			city["public_mood"] = clampf(float(city["public_mood"]) + 3.0, 0.0, 100.0)
+		"fix_roads":
+			city["roads_fixed"] = true
+			city["demand"] = clampf(float(city["demand"]) + 6.0, 10.0, 90.0)
+		"legalise":
+			city["crime_law"] = "legal"
+			city["public_mood"] = clampf(float(city["public_mood"]) + 2.0, 0.0, 100.0)
+		"ban":
+			city["crime_law"] = "ban"
+			city["public_mood"] = clampf(float(city["public_mood"]) - 2.0, 0.0, 100.0)
+		"food_subsidy":
+			city["food_subsidy"] = true
+			city["public_mood"] = clampf(float(city["public_mood"]) + 5.0, 0.0, 100.0)
+		"close_factory":
+			city["factory_closed"] = true
+			city["public_mood"] = clampf(float(city["public_mood"]) - 8.0, 0.0, 100.0)
+	Economy.ensure(city)
+	Economy._refresh_rates(city)
+
+func political_tick(rng: RandomNumberGenerator) -> Array:
+	var lines: Array = []
+	if political_stage() <= 0:
+		return lines
+	var stage := political_stage()
+	var mood := float(city.get("public_mood", 50.0)) if not city.is_empty() else 50.0
+	political["approval"] = clampf(political_approval() + (mood - political_approval()) * 0.025, 0.0, 100.0)
+	political["scandal_heat"] = maxf(0.0, political_heat() - 0.7)
+	if political_days_to_election() == 28:
+		lines.append("The campaign period started. Election day is day %d." % int(political["election_day"]))
+	if political_days_to_election() == 0:
+		lines.append("Election day. Open Politics on your phone to vote.")
+	if stage >= 2 and int(political.get("bribe_offer", 0)) == 0 and rng.randf() < 0.012:
+		political["bribe_offer"] = 1
+		lines.append("A donor offered you $300 for a favour. Open Politics to answer.")
+	if stage >= 1 and int(political.get("donor_offer", 0)) == 0 and rng.randf() < 0.02:
+		political["donor_offer"] = 1
+		lines.append("A donor wants to help your campaign. Open Politics to answer.")
+	if stage >= 2 and political_heat() > 20.0 and int(political.get("rival_leak_day", 0)) != day and rng.randf() < 0.02:
+		rival_leak()
+		lines.append("Your rival leaked a story about you.")
+	if stage >= 2 and political_heat() > 35.0 and rng.randf() < 0.01:
+		trigger_scandal("A reporter found an old payment")
+		lines.append("A scandal broke. Open Politics to answer the press.")
+	if stage >= 2 and political_approval() <= 4.0:
+		fall_from_power("Your approval fell to almost nothing.")
+		lines.append("You fell from power.")
+	return lines
+
+func political_snapshot() -> Dictionary:
+	return {
+		"stage": political_stage(),
+		"stage_name": political_stage_name(),
+		"party": political_party_name(),
+		"party_id": str(political.get("party", "")),
+		"support": snappedf(political_support(), 0.1),
+		"approval": snappedf(political_approval(), 0.1),
+		"funds": political_funds,
+		"election_day": int(political.get("election_day", 0)),
+		"days_to_election": political_days_to_election(),
+		"campaign": in_campaign(),
+		"heat": snappedf(political_heat(), 0.1),
+		"seats": int(political.get("seats", 0)),
+		"laws": (political.get("laws", []) as Array).duplicate(),
+		"bribe_offer": int(political.get("bribe_offer", 0)) == 1,
+		"donor_offer": int(political.get("donor_offer", 0)) == 1,
+		"next_stage": Politics.stage_name(mini(6, political_stage() + 1)),
+		"last_result": (political.get("last_result", {}) as Dictionary).duplicate(true),
+	}
+
+func economy_snapshot() -> Dictionary:
+	return {
+		"rows": Economy.page_rows(city),
+		"cycle": Economy.cycle(city),
+		"cycle_name": Economy.cycle_name(city),
+		"inflation": Economy.inflation_percent(city),
+		"inflation_index": Economy.inflation_index(city),
+		"wage_index": Economy.wage_index(city),
+		"rent_index": Economy.rent_index(city),
+		"loan_rate": Economy.loan_rate(city),
+		"savings_rate": Economy.savings_rate(city),
+		"history": Economy.history(city).duplicate(true),
+		"drivers": Economy.driver_text(city),
+		"stock": goods_stock.duplicate(),
+	}
+
+func economy_good_price(good_id: String) -> int:
+	return Economy.price_int(city, good_id)
+
+## Buy at today's price and keep it at home. Sell when the price is higher.
+func buy_good_stock(good_id: String, count: int = 1) -> Dictionary:
+	if not goods_stock.has(good_id):
+		return {"ok": false, "reason": "That good cannot be stored."}
+	var price := Economy.price_int(city, good_id)
+	var cost := price * count
+	if money < cost:
+		return {"ok": false, "reason": "You need $%d." % cost}
+	if int(goods_stock[good_id]) + count > 20:
+		return {"ok": false, "reason": "You have no room for more."}
+	money -= cost
+	goods_stock[good_id] = int(goods_stock[good_id]) + count
+	add_log_line("You stored %d %s for $%d." % [count, good_id, cost])
+	return {"ok": true, "reason": "You bought %d %s at $%d each." % [count, good_id, price]}
+
+func sell_good_stock(good_id: String, count: int = 1) -> Dictionary:
+	if not goods_stock.has(good_id) or int(goods_stock[good_id]) < count:
+		return {"ok": false, "reason": "You do not have that many."}
+	var price := Economy.price_int(city, good_id)
+	goods_stock[good_id] = int(goods_stock[good_id]) - count
+	var earned := price * count
+	money += earned
+	add_log_line("You sold %d %s for $%d." % [count, good_id, earned])
+	return {"ok": true, "reason": "You sold %d %s at $%d each." % [count, good_id, price]}
+
 # ---------------------------------------------------------------- people
 
 func add_contact(person_name: String, job_name: String, home_name: String) -> void:
@@ -1470,7 +1909,13 @@ func add_message(from_name: String, text: String) -> void:
 # ---------------------------------------------------------------- crime
 
 func crime_risk(crime_id: String) -> int:
-	return Crime.risk(crime_id, self, crime_context)
+	var risk := Crime.risk(crime_id, self, crime_context)
+	risk += int(city.get("police_bonus", 0)) * 4
+	if str(city.get("crime_law", "")) == "legal":
+		risk -= 5
+	elif str(city.get("crime_law", "")) == "ban":
+		risk += 3
+	return clampi(risk, 1, 95)
 
 func crime_blocked(crime_id: String) -> String:
 	return Crime.blocked_reason(crime_id, self, crime_context)
@@ -1646,8 +2091,10 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 	minutes = 7.0 * 60.0
 	refresh_job_list()
 	_begin_shift_day()
-	var market_news: Array = CityState.tick_day(city, day, rng, reputation)
+	var market_news: Array = CityState.tick_day(city, day, rng, reputation, null, weather)
 	for line in market_news:
+		summary["lines"].append(str(line))
+	for line in political_tick(rng):
 		summary["lines"].append(str(line))
 	set_need("energy", 100.0)
 	add_need("hunger", -12.0)
@@ -1671,15 +2118,15 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 	# Pay every week.
 	if day % 7 == 0:
 		if employed and career_id == "":
-			var pay := int(salary / 52.0)
+			var pay := int(float(salary) / 52.0 * Economy.wage_index(city))
 			money += pay
 			summary["earned"] += pay
-			var tax := int(pay * 0.2)
+			var tax := int(pay * float(city.get("tax_rate", 0.2)))
 			money -= tax
 			summary["spent"] += tax
 			summary["lines"].append("Pay $%d, tax $%d." % [pay, tax])
 		elif retired:
-			var pension := int(salary / 52.0)
+			var pension := int(float(salary) / 52.0 * Economy.wage_index(city))
 			money += pension
 			summary["earned"] += pension
 			summary["lines"].append("Pension $%d." % pension)
@@ -1687,7 +2134,7 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 	# Rent, mortgage and bills every month.
 	if day % 30 == 0:
 		if home_kind == "flat":
-			var flat_rent := int(round(rent / 12.0))
+			var flat_rent := int(round(float(rent) / 12.0 * Economy.rent_index(city)))
 			money -= flat_rent
 			summary["spent"] += flat_rent
 			summary["lines"].append("Rent $%d." % flat_rent)
@@ -1706,9 +2153,13 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 		loan_days += 1
 		if loan_days >= 30:
 			loan_days = 0
-			var interest := int(round(loan * (LOAN_INTEREST - 1.0)))
+			var interest := int(round(float(loan) * Economy.loan_rate(city)))
 			loan += interest
 			summary["lines"].append("Loan interest $%d. You owe $%d." % [interest, loan])
+		if bank > 0:
+			var savings := int(round(float(bank) * Economy.savings_rate(city)))
+			bank += savings
+			summary["lines"].append("Savings interest $%d. Bank $%d." % [savings, bank])
 
 	# The birthday.
 	if day >= next_birthday_day:
@@ -1735,10 +2186,11 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 		is_ill = true
 		summary["lines"].append("You got ill. Go to the hospital.")
 	if is_ill:
-		money -= 10
-		summary["spent"] += 10
-		add_stat("health", -1.5)
-		summary["lines"].append("Medicine $10.")
+		var medicine := 5 if bool(city.get("hospital_funded", false)) else 10
+		money -= medicine
+		summary["spent"] += medicine
+		add_stat("health", -1.0 if bool(city.get("hospital_funded", false)) else -1.5)
+		summary["lines"].append("Medicine $%d." % medicine)
 
 	# Too much debt loses the home.
 	if money < -3000 and home_kind != "homeless" and home_kind != "family":
@@ -1995,6 +2447,10 @@ func to_dict() -> Dictionary:
 		"gig_done": gig_done,
 		"gig_active": gig_active.duplicate(true),
 		"gig_kind_counts": gig_kind_counts.duplicate(),
+		"goods_stock": goods_stock.duplicate(),
+		"political": political.duplicate(true),
+		"political_funds": political_funds,
+		"political_record": political_record.duplicate(),
 		"traits": traits.duplicate(),
 		"stolen_goods": stolen_goods.duplicate(),
 		"record": record.duplicate(),
@@ -2155,6 +2611,7 @@ func from_dict(data: Dictionary) -> void:
 	if typeof(saved_city) == TYPE_DICTIONARY:
 		city = (saved_city as Dictionary).duplicate(true)
 	CityState.ensure(city)
+	Economy.ensure(city)
 	pending_event = {}
 	var saved_event: Variant = data.get("pending_event", {})
 	if typeof(saved_event) == TYPE_DICTIONARY:
@@ -2171,7 +2628,9 @@ func from_dict(data: Dictionary) -> void:
 		if typeof(job) != TYPE_DICTIONARY:
 			continue
 		var job_copy: Dictionary = (job as Dictionary).duplicate(true)
-		job_copy["pay"] = int(job_copy.get("pay", 0))
+		for number_key in ["pay", "age", "smarts", "looks", "reports"]:
+			if job_copy.has(number_key):
+				job_copy[number_key] = int(job_copy[number_key])
 		job_market.append(job_copy)
 	career_id = str(data.get("career_id", ""))
 	job_week = int(data.get("job_week", -1))
@@ -2235,6 +2694,33 @@ func from_dict(data: Dictionary) -> void:
 		forecast.append(str(kind))
 	if forecast.is_empty():
 		forecast = Weather.forecast(seed, day, weather)
+	# Politics and the free market arrived in version 7.
+	goods_stock = {"bread": 0, "milk": 0, "coffee": 0}
+	var saved_stock: Variant = data.get("goods_stock", {})
+	if typeof(saved_stock) == TYPE_DICTIONARY:
+		for stock_key in goods_stock.keys():
+			if (saved_stock as Dictionary).has(stock_key):
+				goods_stock[stock_key] = int((saved_stock as Dictionary)[stock_key])
+	political = Politics.new_state()
+	var saved_politics: Variant = data.get("political", {})
+	if typeof(saved_politics) == TYPE_DICTIONARY:
+		for key in political.keys():
+			if (saved_politics as Dictionary).has(key):
+				political[key] = (saved_politics as Dictionary)[key]
+	for int_key in ["stage", "election_day", "campaign_actions", "ads", "doors", "seats", "donors", "bribe_offer", "donor_offer", "rival_leak_day", "scandal_day"]:
+		if political.has(int_key):
+			political[int_key] = int(political[int_key])
+	for float_key in ["support", "approval", "scandal_heat"]:
+		if political.has(float_key):
+			political[float_key] = float(political[float_key])
+	political_funds = int(data.get("political_funds", 0))
+	political_record.clear()
+	for record_line in data.get("political_record", []):
+		political_record.append(str(record_line))
+	if loaded_version < 7:
+		political["election_day"] = day + 28 if political_stage() == 1 else int(political.get("election_day", 0))
+		Economy.ensure(city)
+		Economy._refresh_rates(city)
 	# Version 5 had an old yearly job and no career, shift or gig fields.
 	if loaded_version < 6:
 		refresh_job_list(true)
@@ -2260,7 +2746,25 @@ func _normalized_city() -> Dictionary:
 		if event is Dictionary:
 			event["until"] = int(event.get("until", 0))
 	copy["events"] = events
+	if copy.has("economy"):
+		copy["economy"] = _normalized_numbers(copy["economy"])
 	return copy
+
+## Keeps a saved market stable when JSON reads every number back as a float.
+func _normalized_numbers(value: Variant) -> Variant:
+	if value is Dictionary:
+		var out: Dictionary = {}
+		for key in value:
+			out[key] = _normalized_numbers(value[key])
+		return out
+	if value is Array:
+		var list: Array = []
+		for item in value:
+			list.append(_normalized_numbers(item))
+		return list
+	if typeof(value) == TYPE_INT or typeof(value) == TYPE_FLOAT:
+		return snappedf(float(value), 0.0001)
+	return value
 
 ## JSON reads every number back as a float. This keeps an event stable through
 ## a save and a load without changing what the player sees.

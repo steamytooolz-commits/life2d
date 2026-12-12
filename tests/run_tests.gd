@@ -14,6 +14,9 @@ const Crime = preload("res://data/crime.gd")
 const JobCatalog = preload("res://data/job_catalog.gd")
 const Gigs = preload("res://data/gigs.gd")
 const Art = preload("res://scripts/art_library.gd")
+const Economy = preload("res://data/economy.gd")
+const Politics = preload("res://data/politics.gd")
+const ShopItems = preload("res://data/shop_items.gd")
 const TEST_SAVE := "user://test_life_save.json"
 
 var _passed := 0
@@ -82,6 +85,18 @@ func _init() -> void:
 	test_gig_pay_moves()
 	test_piece4c_save()
 	test_art_assets()
+	# Piece 4D tests.
+	test_economy_200_days()
+	test_economy_inflation_and_wages()
+	test_economy_recession()
+	test_economy_loans_and_page()
+	test_politics_steps()
+	test_politics_campaign_and_election()
+	test_politics_laws()
+	test_law_moves_prices()
+	test_politics_bribe_and_scandal()
+	test_politics_headless_runs()
+	test_piece4d_save()
 	print("Job types: %d" % JobCatalog.count())
 	print("Gig types: %d, gigs done in tests: %d" % [Gigs.KINDS.size(), _gig_total])
 	print("")
@@ -1045,7 +1060,7 @@ func test_piece4b_save() -> void:
 	check(loaded != null, "the crime and injury state loads")
 	if loaded == null:
 		return
-	check(loaded.loaded_version == 6, "the new save is version 6")
+	check(loaded.loaded_version == 7, "the new save is version 7")
 	check(loaded.injuries == life.injuries, "injuries survive the save")
 	check(loaded.illness == life.illness, "the illness survives the save")
 	check(is_equal_approx(loaded.wetness, life.wetness), "wetness survives the save")
@@ -1069,7 +1084,7 @@ func test_population_save() -> void:
 	check(loaded != null, "a save with 200 people loads")
 	if loaded == null:
 		return
-	check(loaded.loaded_version == 6, "the save version is 6")
+	check(loaded.loaded_version == 7, "the save version is 7")
 	check(int(loaded.population_data.get("people", []).size()) == 200, "all 200 people survive the save")
 	var restored = PopulationScript.new()
 	restored.setup(loaded.seed)
@@ -1177,7 +1192,7 @@ func test_job_list_changes() -> void:
 	var first: Array = []
 	for job in life.weekly_jobs():
 		first.append(str(job["id"]))
-	check(first.size() == 12, "the weekly list has 12 jobs")
+	check(first.size() >= 12, "the weekly list has at least 12 jobs")
 	var week_before: int = life.job_week
 	life.day = 8
 	check(life.refresh_job_list(), "the list refreshes in a new week")
@@ -1342,7 +1357,7 @@ func test_piece4c_save() -> void:
 	check(loaded != null, "the job and gig state loads")
 	if loaded == null:
 		return
-	check(loaded.loaded_version == 6, "the new save is version 6")
+	check(loaded.loaded_version == 7, "the new save is version 7")
 	check(loaded.career_id == life.career_id, "the career job survives the save")
 	check(loaded.job_week == life.job_week, "the job week survives the save")
 	check(loaded.job_listings == life.job_listings, "the weekly job list survives the save")
@@ -1414,6 +1429,271 @@ func _collect_pngs(path: String, out: Array[String]) -> void:
 			out.append(path + "/" + file)
 	for folder in dir.get_directories():
 		_collect_pngs(path + "/" + folder, out)
+
+func test_economy_200_days() -> void:
+	var life := _new_life()
+	life.age = 30
+	life.money = 1000000
+	var rng := _rng(51)
+	var low := 99.0
+	var high := 0.0
+	var bad := 0
+	for i in range(200):
+		life.advance_day(rng)
+		var bread := Economy.price(life.city, "bread")
+		var ratio := bread / Economy.base_price("bread")
+		low = minf(low, ratio)
+		high = maxf(high, ratio)
+		for item in Economy.GOODS:
+			var price := Economy.price(life.city, str(item["id"]))
+			if price <= 0.0 or price > Economy.base_price(str(item["id"])) * 3.0:
+				bad += 1
+	print("Economy 200 days: bread %.2fx to %.2fx, inflation %+d%%, bad prices %d" % [low, high, Economy.inflation_percent(life.city), bad])
+	check(bad == 0, "no negative or silly prices over 200 days")
+	check(low <= 0.55, "bread falls to about half its base price")
+	check(high >= 1.5, "bread rises to at least one and a half times its base price")
+	check(int(life.city.economy.history.size()) == 30, "the economy keeps 30 days of chart history")
+
+func test_economy_inflation_and_wages() -> void:
+	var life := _new_life()
+	Economy.force_cycle(life.city, "calm")
+	var total := 0.0
+	var weights := 0.0
+	for item in Economy.GOODS:
+		var good_id := str(item["id"])
+		total += Economy.price(life.city, good_id) / Economy.base_price(good_id) * float(item["weight"])
+		weights += float(item["weight"])
+	var measured := total / weights
+	check(absf(measured - Economy.inflation_index(life.city)) < 0.002, "inflation matches the price list")
+	var wage_before := Economy.wage_index(life.city)
+	var rent_before := Economy.rent_index(life.city)
+	var goods: Dictionary = life.city.economy.goods
+	for key in goods:
+		goods[key]["price"] = float(goods[key]["price"]) * 1.25
+	Economy._refresh_rates(life.city)
+	check(Economy.wage_index(life.city) > wage_before * 1.15, "wages follow inflation")
+	check(Economy.rent_index(life.city) > rent_before * 1.15, "rent follows inflation")
+	check(Economy.loan_cost(1000, 0.04) < Economy.loan_cost(1000, 0.12), "a low loan rate costs less")
+	print("Economy inflation: measured %.3f index, %+d%%, wage %.3f, rent %.3f" % [measured, Economy.inflation_percent(life.city), Economy.wage_index(life.city), Economy.rent_index(life.city)])
+
+func test_economy_recession() -> void:
+	var life := _new_life()
+	Economy.force_cycle(life.city, "calm")
+	var ids: Array = []
+	for job in JobCatalog.all():
+		ids.append(str(job["id"]))
+	var calm_open: int = Economy.open_job_count(life.city, ids)
+	var calm_wage := Economy.wage_index(life.city)
+	var calm_pay: int = CityState.pay_for(life.city, 1000)
+	Economy.force_cycle(life.city, "recession")
+	var recession_open: int = Economy.open_job_count(life.city, ids)
+	var recession_wage := Economy.wage_index(life.city)
+	var recession_pay: int = CityState.pay_for(life.city, 1000)
+	print("Recession: jobs open %d -> %d, pay %d -> %d" % [calm_open, recession_open, calm_pay, recession_pay])
+	check(recession_open < calm_open, "a recession closes jobs")
+	check(recession_wage < calm_wage, "a recession cuts the wage level")
+	check(recession_pay < calm_pay, "a recession cuts real pay")
+	Economy.force_cycle(life.city, "boom")
+	check(Economy.wage_index(life.city) > calm_wage, "a boom lifts the wage level")
+	life.refresh_job_list(true)
+	var boom_jobs: int = life.weekly_jobs().size()
+	check(boom_jobs > 12, "a boom opens extra jobs")
+	print("Boom jobs: %d on the weekly list" % boom_jobs)
+
+func test_economy_loans_and_page() -> void:
+	var life := _new_life()
+	life.money = 5000
+	var page: Dictionary = life.economy_snapshot()
+	check(int(page["rows"].size()) == 12, "the economy page lists all 12 goods")
+	var row: Dictionary = page["rows"][0]
+	check(int(row["price"]) == Economy.price_int(life.city, str(row["id"])), "the page price comes from the market")
+	var item: Dictionary = ShopItems.get_item("coat")
+	var shop_price: int = ShopItems.price_for(item, life.city)
+	var before: int = life.money
+	var bought: Dictionary = life.buy_item("coat")
+	check(bool(bought["ok"]), "the shop sells at the market price")
+	check(life.money == before - shop_price, "the checkout uses the same price as the page")
+	var buy: Dictionary = life.buy_good_stock("bread", 2)
+	check(bool(buy["ok"]), "you can buy bread to store at home")
+	check(int(life.goods_stock["bread"]) == 2, "stored goods are counted")
+	var sell: Dictionary = life.sell_good_stock("bread", 1)
+	check(bool(sell["ok"]), "you can sell stored goods later")
+	check(int(life.goods_stock["bread"]) == 1, "selling lowers the stored count")
+	print("Economy page: bread $%d, milk $%d, coffee $%d, cycle %s, inflation %+d%%" % [Economy.price_int(life.city, "bread"), Economy.price_int(life.city, "milk"), Economy.price_int(life.city, "coffee"), Economy.cycle_name(life.city), Economy.inflation_percent(life.city)])
+
+func _political_life() -> RefCounted:
+	var life := _new_life()
+	life.age = 18
+	life.money = 5000
+	life.add_need("energy", 100.0)
+	return life
+
+func _win_next(life: RefCounted) -> Dictionary:
+	life.political["support"] = 95.0
+	life.political["approval"] = 90.0
+	life.political["scandal_heat"] = 0.0
+	life.political["election_day"] = life.day
+	return life.hold_political_election(_rng(44), true)
+
+func test_politics_steps() -> void:
+	var life := _political_life()
+	var joined: Dictionary = life.join_party("workers")
+	check(bool(joined["ok"]), "a normal adult can join a party")
+	check(life.political_stage() == 1, "a new member is a volunteer")
+	for expected in range(2, 7):
+		var result: Dictionary = _win_next(life)
+		check(bool(result["won"]), "the election was won at stage %d" % expected)
+		check(life.political_stage() == expected, "the step up works: " + Politics.stage_name(expected))
+		if expected == 4:
+			check((result["seat_lines"] as Array).size() >= 10, "an MP sees the seats area by area")
+	check(life.political_stage_name() == "President", "the top step is president")
+	for expected in range(6, 1, -1):
+		life.step_down("Test step down")
+		check(life.political_stage() == expected - 1, "the step down works to " + Politics.stage_name(expected - 1))
+	print("Politics steps: climbed to president and stepped down to %s" % life.political_stage_name())
+
+func test_politics_campaign_and_election() -> void:
+	var life := _political_life()
+	check(Politics.PARTIES.size() == 3, "there are three real parties")
+	for party in Politics.PARTIES:
+		check(float(party["support"]) > 0.0 and str(party["rival"]) != "", "each party has a base and a rival")
+	life.join_party("family")
+	var support_before: float = life.political_support()
+	for spot in Politics.SPEECH_SPOTS:
+		var result: Dictionary = life.do_campaign_action("speech", str(spot["id"]))
+		check(bool(result["ok"]), "a speech works at the " + str(spot["name"]))
+	check(life.do_campaign_action("door")["ok"], "door knocking works")
+	check(life.do_campaign_action("ad")["ok"], "an ad works")
+	check(life.make_promise("homes")["ok"], "a promise can be made")
+	check(life.do_campaign_action("fundraise")["ok"], "fund raising works")
+	check(life.political_support() > support_before, "campaign actions move support")
+	check(life.political_funds > 0, "campaign money is separate and real")
+	check(int(life.political.get("campaign_actions", 0)) >= 6, "campaign actions are counted")
+	life.political["support"] = 92.0
+	life.political["approval"] = 88.0
+	life.political["election_day"] = life.day
+	var result: Dictionary = life.hold_political_election(_rng(8), true)
+	check(bool(result["ok"]), "the election runs")
+	check(bool(result["won"]), "a strong campaign wins")
+	check(int(result["own_votes"]) > 0 and int(result["total_votes"]) > 0, "the vote count is real")
+	check(float(result["turnout"]) >= 0.3 and float(result["turnout"]) <= 0.9, "turnout is a real share")
+	check(life.political_stage() == 2, "a win moves the player up")
+	check(life.political_days_to_election() >= 1459, "the next election is four years away")
+	print("Election: %d own votes, %d rival votes, turnout %d%%, stage %s" % [int(result["own_votes"]), int(result["rival_votes"]), int(round(float(result["turnout"]) * 100.0)), life.political_stage_name()])
+	var loser := _political_life()
+	loser.join_party("business")
+	loser.political["support"] = 2.0
+	loser.political["approval"] = 5.0
+	loser.political["election_day"] = loser.day
+	var lost: Dictionary = loser.hold_political_election(_rng(12), true)
+	check(not bool(lost["won"]), "a weak campaign loses")
+
+func test_politics_laws() -> void:
+	var life := _political_life()
+	life.join_party("workers")
+	_win_next(life)
+	life.political_funds = 1000
+	var approval_before: float = life.political_approval()
+	check(life.pass_law("hire_police")["ok"], "a council member can hire police")
+	check(int(life.city.get("police_bonus", 0)) == 2, "the police law puts two more officers in the city")
+	check(life.pass_law("food_subsidy")["ok"], "a food subsidy can pass")
+	check(bool(life.city.get("food_subsidy", false)), "the city has cheap food")
+	check(life.pass_law("close_factory")["ok"], "the factory can be closed")
+	check(bool(life.city.get("factory_closed", false)), "the factory is marked closed in the world")
+	check(life.pass_law("tax_cut")["ok"], "taxes can be cut")
+	check(is_equal_approx(float(life.city.get("tax_rate", 0.2)), 0.18), "the tax law changes the tax rate")
+	check(not bool(life.pass_law("tax_cut")["ok"]), "the same law cannot pass twice")
+	check(life.political_approval() != approval_before, "laws move approval")
+	print("Politics laws: active %s, police %d, tax %.2f, approval %.0f" % [str(life.city.laws_active), int(life.city.police_bonus), float(life.city.tax_rate), life.political_approval()])
+
+func test_law_moves_prices() -> void:
+	var free := _new_life()
+	var ruled := _new_life()
+	ruled.city.laws_active = ["food_subsidy"]
+	ruled.city.food_subsidy = true
+	for i in range(8):
+		Economy.tick_day(free.city, free.day + i, _rng(100 + i), "sun")
+		Economy.tick_day(ruled.city, ruled.day + i, _rng(100 + i), "sun")
+	var free_price: int = Economy.price_int(free.city, "bread")
+	var ruled_price: int = Economy.price_int(ruled.city, "bread")
+	print("Food law: bread $%d without subsidy, $%d with subsidy" % [free_price, ruled_price])
+	check(ruled_price < free_price, "the food subsidy lowers the shop price")
+
+func test_politics_bribe_and_scandal() -> void:
+	var life := _political_life()
+	life.join_party("business")
+	_win_next(life)
+	var money_before: int = life.money
+	var funds_before: int = life.political_funds
+	var bribe: Dictionary = life.take_bribe(300)
+	check(bool(bribe["ok"]), "a bribe can be taken")
+	check(life.money == money_before + 300, "the bribe goes to your own money")
+	check(life.political_funds == funds_before, "campaign money stays apart from a bribe")
+	check(life.political_heat() > 0.0, "a bribe leaves scandal heat")
+	life.political["stage"] = 3
+	life.money = 1000
+	var scandal: Dictionary = life.trigger_scandal("A reporter found the payment")
+	check(bool(scandal["ok"]), "a scandal can start")
+	var answer: Dictionary = life.answer_scandal("cover")
+	check(bool(answer["fell"]), "a high scandal can end the career")
+	check(life.political_stage() == 0, "the fall returns the player to normal life")
+	check(life.money < 1000, "covering a scandal costs your own money")
+	check(life.political_record.size() > 0, "the political record keeps what happened")
+	print("Politics risk: bribe +$300, scandal fell to %s, record %d lines" % [life.political_stage_name(), life.political_record.size()])
+
+func _climb_to(target: int) -> RefCounted:
+	var life := _political_life()
+	life.join_party("workers")
+	while life.political_stage() < target:
+		_win_next(life)
+		if life.political_stage() >= 3:
+			life.advance_day(_rng(3))
+	return life
+
+func test_politics_headless_runs() -> void:
+	var mayor := _climb_to(3)
+	print("Headless politics: mayor reached on day %d at age %d" % [mayor.day, mayor.age])
+	check(mayor.political_stage() >= 3, "a headless life can become mayor")
+	var president := _climb_to(6)
+	print("Headless politics: president reached on day %d at age %d" % [president.day, president.age])
+	check(president.political_stage() == 6, "a headless life can become president")
+	check(president.political_stage_name() == "President", "the president stage has its name")
+
+func test_piece4d_save() -> void:
+	var life := _political_life()
+	life.join_party("workers")
+	_win_next(life)
+	life.pass_law("fix_roads")
+	life.political_funds = 77
+	life.goods_stock["bread"] = 3
+	life.save_to(TEST_SAVE)
+	var loaded = LifeModel.load_from(TEST_SAVE)
+	check(loaded != null, "a version 7 save loads")
+	if loaded != null:
+		check(loaded.loaded_version == 7, "the save version is 7")
+		check(loaded.political_stage() == life.political_stage(), "the political stage survives the save")
+		check(loaded.political_funds == 77, "campaign money survives the save")
+		check(int(loaded.goods_stock["bread"]) == 3, "stored goods survive the save")
+		check(loaded.city.get("laws_active", []).has("fix_roads"), "city laws survive the save")
+		check(loaded.economy_snapshot()["rows"].size() == 12, "the market survives the save")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+	# A version 6 save gets the new fields.
+	var old := _political_life()
+	var data: Dictionary = old.to_dict()
+	data["version"] = 6
+	data.erase("political")
+	data.erase("political_funds")
+	data.erase("political_record")
+	var file := FileAccess.open(TEST_SAVE, FileAccess.WRITE)
+	file.store_string(JSON.stringify(data))
+	file.close()
+	var migrated = LifeModel.load_from(TEST_SAVE)
+	check(migrated != null, "a version 6 save loads")
+	if migrated != null:
+		check(migrated.political_stage() == 0, "an old save starts outside politics")
+		check(migrated.city.has("economy"), "an old save gets the free market")
+		check(migrated.economy_snapshot()["rows"].size() == 12, "the migrated market has all goods")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
 
 func checksum(text: String) -> int:
 	var value := 0

@@ -242,16 +242,20 @@ static func _make_props(tiles: PackedByteArray, roads: Array, rng: RandomNumberG
 		if tiles[ty * SIZE + tx] != Tile.GRASS:
 			continue
 		var roll := rng.randf()
-		if roll < 0.60:
+		if roll < 0.58:
 			props.append({"kind": "tree", "tile": Vector2i(tx, ty)})
-		elif roll < 0.72:
+		elif roll < 0.69:
 			props.append({"kind": "bush", "tile": Vector2i(tx, ty)})
-		elif roll < 0.82:
+		elif roll < 0.77:
 			props.append({"kind": "bench", "tile": Vector2i(tx, ty)})
+		elif roll < 0.83:
+			props.append({"kind": "flowerbed", "tile": Vector2i(tx, ty)})
 		elif roll < 0.90:
 			props.append({"kind": "fence", "tile": Vector2i(tx, ty)})
 		elif roll < 0.94:
 			props.append({"kind": "tall_tree", "tile": Vector2i(tx, ty)})
+		elif roll < 0.965:
+			props.append({"kind": "litter", "tile": Vector2i(tx, ty)})
 		else:
 			props.append({"kind": "busstop", "tile": Vector2i(tx, ty)})
 	# Parked cars along a few roads.

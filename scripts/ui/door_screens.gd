@@ -5,6 +5,7 @@ const Jobs = preload("res://data/jobs.gd")
 const ShopItems = preload("res://data/shop_items.gd")
 const Homes = preload("res://data/homes.gd")
 const LifeModel = preload("res://scripts/life_model.gd")
+const Economy = preload("res://data/economy.gd")
 
 var panel: CanvasLayer
 var life: RefCounted
@@ -388,12 +389,11 @@ func _shop():
 	_notice_line(body, _notice_good)
 	panel.row(body, "Money", _money_text(life.money))
 	for item in ShopItems.LIST:
-		var effect := ""
-		var stats: Dictionary = item["stats"]
-		for key in stats:
-			effect += "%s +%d  " % [str(key).capitalize(), int(stats[key])]
-		var text := "%s - $%d - %s" % [item["name"], int(item["price"]), effect.strip_edges()]
-		var can_buy: bool = life.money >= int(item["price"]) and life.age >= int(item["min_age"])
+		var price: int = ShopItems.price_for(item, life.city)
+		var good_id := str(item.get("good", "bread"))
+		var change := Economy.change_text(life.city, good_id)
+		var text := "%s $%d %s %s" % [item["name"], price, Economy.arrow(life.city, good_id), change]
+		var can_buy: bool = life.money >= price and life.age >= int(item["min_age"])
 		panel.button(body, text, func() -> void: _do_buy(str(item["id"])), can_buy)
 
 func _do_buy(item_id: String) -> void:
@@ -406,7 +406,7 @@ func _do_buy(item_id: String) -> void:
 func _restaurant(is_fast: bool) -> void:
 	var body: VBoxContainer = panel.begin("Fast Food" if is_fast else "Restaurant", 260)
 	_notice_line(body, _notice_good)
-	var price := 8 if is_fast else 18
+	var price: int = Economy.price_int(life.city, "fast_food" if is_fast else "bread")
 	panel.row(body, "Hunger", "%d" % int(life.get_need("hunger")))
 	panel.row(body, "A meal", "$%d" % price)
 	panel.note(body, "A warm meal fills you up and lifts your mood.")

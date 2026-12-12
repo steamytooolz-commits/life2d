@@ -72,6 +72,7 @@ var build_usec := 0
 var home_building: Dictionary = {}
 var focus_position := Vector2.ZERO
 var night_alpha := 0.0
+var factory_closed := false
 var _focus_tile := Vector2i(-999, -999)
 var _water_clock := 0.0
 var _water_frame := 0
@@ -459,6 +460,12 @@ func _draw_building(building: Dictionary) -> void:
 	draw_texture_rect(Art.SIGN_BOARD, board, false)
 	draw_string(font, Vector2(board.position.x, board.position.y + 13), str(building["name"]),
 			HORIZONTAL_ALIGNMENT_CENTER, board.size.x, 13, Color("2a2320"))
+	if factory_closed and str(building["kind"]) == "factory":
+		var board2 := Rect2(Vector2(px.position.x + px.size.x * 0.5 - 34, px.position.y + 28), Vector2(68, 18))
+		draw_rect(board2, Color("2a2320"))
+		draw_rect(board2.grow(-2), Color("c85448"))
+		draw_string(ThemeDB.fallback_font, Vector2(board2.position.x, board2.position.y + 14), "CLOSED",
+			HORIZONTAL_ALIGNMENT_CENTER, board2.size.x, 13, Color("f2e4c4"))
 	if night_alpha > 0.1:
 		var door: Vector2i = building["door"]
 		var glow := 0.22 * night_alpha

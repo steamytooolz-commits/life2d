@@ -53,6 +53,7 @@ var physics: Node2D
 var justice: RefCounted
 var weather_fx: Control
 var officers: Array = []
+var patrols: Array = []
 var _chase_shake := 0.0
 var _wet_run_time := 0.0
 var _last_storm_day := -1
@@ -277,7 +278,7 @@ func _end_chase() -> void:
 
 func _start_chase() -> void:
 	_end_chase()
-	for i in range(2):
+	for i in range(2 + int(GameState.life.city.get("police_bonus", 0))):
 		var officer = PoliceScript.new()
 		officer.setup(player)
 		officer.position = player.position + Vector2(-120 - i * 40, 90 + i * 30)
@@ -381,9 +382,30 @@ func _show_injury(injury_id: String, text: String) -> void:
 
 func _refresh() -> void:
 	hud.refresh(GameState.life, clock.speed)
+	var closed_now: bool = bool(GameState.life.city.get("factory_closed", false))
+	if closed_now != city.factory_closed:
+		city.factory_closed = closed_now
+		city.queue_redraw()
+	_sync_police_patrols()
 	var district: Dictionary = city.district_at_world(player.position)
 	if not district.is_empty():
 		hud.set_prompt("" if _near_name.is_empty() else _near_name)
+
+## A police law puts more officers on the street.
+func _sync_police_patrols() -> void:
+	var wanted: int = int(GameState.life.city.get("police_bonus", 0))
+	if patrols.size() == wanted:
+		return
+	for officer in patrols:
+		if is_instance_valid(officer):
+			officer.queue_free()
+	patrols.clear()
+	for i in range(wanted):
+		var officer = PoliceScript.new()
+		officer.position = player.position + Vector2(80 + i * 34, 40 + (i % 2) * 34)
+		officer.z_index = 3
+		city.add_child(officer)
+		patrols.append(officer)
 
 func _check_district() -> void:
 	var district: Dictionary = city.district_at_world(player.position)

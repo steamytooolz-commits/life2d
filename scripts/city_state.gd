@@ -3,6 +3,8 @@ extends RefCounted
 ## events that have a later effect. Everything here is real state, so the news
 ## can only report what truly happened.
 
+const Economy = preload("res://data/economy.gd")
+
 const NEWS_MAX := 30
 
 const DEFAULTS := {
@@ -51,15 +53,11 @@ static func ensure(city: Dictionary) -> void:
 
 ## Moves the city on by one day. Returns the new news lines.
 static func tick_day(city: Dictionary, day: int, rng: RandomNumberGenerator,
-		player_rep: int = 50, population: RefCounted = null) -> Array:
+		player_rep: int = 50, population: RefCounted = null, weather: String = "clear") -> Array:
 	ensure(city)
-	var fresh: Array = []
+	var fresh: Array = Economy.tick_day(city, day, rng, weather)
 	var demand := float(city["demand"]) + rng.randf_range(-4.0, 4.0)
 	city["demand"] = clampf(demand, 10.0, 90.0)
-	# Pay follows demand. Prices follow pay.
-	var pay_index := 0.70 + float(city["demand"]) / 100.0 * 0.60
-	city["pay_index"] = snappedf(pay_index, 0.01)
-	city["price_index"] = snappedf(0.65 + pay_index * 0.35, 0.01)
 
 	var mood_target := 50.0
 	if population != null:
@@ -136,13 +134,13 @@ static func has_job_opening(city: Dictionary, day: int) -> bool:
 			return true
 	return false
 
-## Pay moves with demand: a busy city pays more.
+## Pay follows the market wage and a busy city pays a little more.
 static func pay_for(city: Dictionary, base_pay: int) -> int:
 	ensure(city)
-	var demand_index := 0.70 + float(city["demand"]) / 100.0 * 0.60
-	return int(round(float(base_pay) * demand_index))
+	var demand_index := 0.82 + float(city["demand"]) / 100.0 * 0.36
+	return maxi(1, int(round(float(base_pay) * float(city["pay_index"]) * demand_index)))
 
-## Prices move with pay.
+## Prices move with the market. The shop and this function use one number.
 static func price_for(city: Dictionary, base_price: int) -> int:
 	ensure(city)
 	return maxi(1, int(round(float(base_price) * float(city["price_index"]))))

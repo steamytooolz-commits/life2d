@@ -15,7 +15,41 @@ const JobCatalog = preload("res://data/job_catalog.gd")
 const Gigs = preload("res://data/gigs.gd")
 const Weather = preload("res://data/weather.gd")
 const LifeModel = preload("res://scripts/life_model.gd")
-const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Settings"]
+const Politics = preload("res://data/politics.gd")
+const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Politics", "Economy", "Settings"]
+
+class EconomyChart extends Control:
+	var points: Array = []
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(0, 82)
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+	func set_points(value: Array) -> void:
+		points = value
+		queue_redraw()
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color("1a2028"))
+		if points.size() < 2:
+			return
+		var colours := [Color("e6b85c"), Color("d9e4ef"), Color("b07a4a")]
+		var keys := ["bread", "milk", "coffee"]
+		for index in range(keys.size()):
+			var key: String = keys[index]
+			var values: Array = []
+			var highest := 0.01
+			for row in points:
+				var value := float((row as Dictionary).get(key, 0.0))
+				values.append(value)
+				highest = maxf(highest, value)
+			var line := PackedVector2Array()
+			for i in range(values.size()):
+				var x := size.x * float(i) / float(values.size() - 1)
+				var y := size.y - 8.0 - (float(values[i]) / highest) * (size.y - 18.0)
+				line.append(Vector2(x, y))
+			draw_polyline(line, colours[index], 2.0)
+			draw_string(ThemeDB.fallback_font, Vector2(4 + index * 74, 13), key.capitalize(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, colours[index])
 
 var life: RefCounted
 var _root: Control
@@ -75,15 +109,17 @@ func _build() -> void:
 	row.add_theme_constant_override("separation", 8)
 	card.add_child(row)
 
-	var tabs := VBoxContainer.new()
-	tabs.add_theme_constant_override("separation", 1)
-	tabs.custom_minimum_size = Vector2(112, 0)
+	var tabs := GridContainer.new()
+	tabs.columns = 2
+	tabs.add_theme_constant_override("h_separation", 3)
+	tabs.add_theme_constant_override("v_separation", 2)
+	tabs.custom_minimum_size = Vector2(188, 0)
 	row.add_child(tabs)
 
 	for tab_name in TABS:
 		var button := Button.new()
 		button.text = tab_name
-		button.custom_minimum_size = Vector2(0, 21)
+		button.custom_minimum_size = Vector2(92, 24)
 		button.add_theme_font_size_override("font_size", 16)
 		var icon_name: String = str({"Life": "mood", "Stats": "health", "Money": "money", "Bag": "hunger",
 			"People": "home", "Calendar": "fun", "Tasks": "job", "Awards": "star",
@@ -154,6 +190,10 @@ func _select(tab_name: String) -> void:
 			_show_jobs()
 		"Gigs":
 			_show_gigs()
+		"Politics":
+			_show_politics()
+		"Economy":
+			_show_economy()
 		"Settings":
 			_show_settings()
 
@@ -452,11 +492,213 @@ func _do_cancel_gig() -> void:
 	settings_changed.emit()
 	_select("Gigs")
 
+func _show_politics() -> void:
+	var snap: Dictionary = life.political_snapshot()
+	if not _notice.is_empty():
+		_label(_content, _notice, 16, Color("c9d1db"))
+	panel_stub_heading("Politics - %s" % str(snap["stage_name"]))
+	if int(snap["stage"]) == 0:
+		panel_stub_note("Anyone can enter at 18. Pick a party and work up from volunteer to president.")
+		for party in Politics.PARTIES:
+			var party_id := str(party["id"])
+			_button(_content, "Join the %s - %s" % [str(party["name"]), str(party["idea"])],
+				func() -> void: _do_join_party(party_id), Color(str(party["colour"])))
+		return
+	_row(_content, "Party", str(snap["party"]))
+	_row(_content, "Rival", str(Politics.party(str(snap["party_id"])).get("rival", "No rival")))
+	_row(_content, "Support", "%d%%" % int(snap["support"]))
+	_row(_content, "Approval", "%d%%" % int(snap["approval"]))
+	_row(_content, "Campaign money", "$%d" % int(snap["funds"]))
+	_row(_content, "Scandal heat", "%d%%" % int(snap["heat"]))
+	_row(_content, "Election", "day %d (%d days)" % [int(snap["election_day"]), int(snap["days_to_election"])])
+	if int(snap["seats"]) > 0:
+		_row(_content, "Seats", "%d of 100" % int(snap["seats"]))
+	panel_stub_note(str(Politics.STAGE_RULES[clampi(int(snap["stage"]), 0, Politics.STAGE_RULES.size() - 1)]))
+	if bool(snap["bribe_offer"]):
+		panel_stub_note("A donor offers $300 for your own pocket. Political money stays separate.")
+		_button(_content, "Take the $300 bribe", func() -> void: _do_bribe(true), Color("6b3535"))
+		_button(_content, "Refuse the bribe", func() -> void: _do_bribe(false), Color("2f6d4a"))
+	if bool(snap["donor_offer"]):
+		panel_stub_note("A donor offers $200 to the campaign. A favour may follow.")
+		_button(_content, "Take the campaign gift", func() -> void: _do_donor(true), Color("6b5a35"))
+		_button(_content, "Refuse the gift", func() -> void: _do_donor(false), Color("2b333d"))
+	if float(snap["heat"]) >= 35.0:
+		panel_stub_note("The press has questions. Answer them.")
+		_button(_content, "Deny the story", func() -> void: _do_scandal("deny"), Color("2b333d"))
+		_button(_content, "Admit it honestly", func() -> void: _do_scandal("admit"), Color("2f6d4a"))
+		_button(_content, "Pay to cover it up", func() -> void: _do_scandal("cover"), Color("6b3535"))
+	if int(snap["days_to_election"]) <= 28:
+		panel_stub_heading("Campaign")
+		panel_stub_note("Speak in the city, knock on doors and buy ads. Each action costs time, energy or campaign money.")
+		for spot in Politics.SPEECH_SPOTS:
+			var spot_id := str(spot["id"])
+			_button(_content, "Speak at the %s" % str(spot["name"]), func() -> void: _do_speech(spot_id), Color("33506b"))
+		_button(_content, "Knock on doors", func() -> void: _do_campaign("door"), Color("2f4763"))
+		_button(_content, "Buy an ad ($80)", func() -> void: _do_campaign("ad"), Color("6b5a35"))
+		_button(_content, "Ask donors for money", func() -> void: _do_campaign("fundraise"), Color("4e6fa8"))
+		for promise in Politics.PROMISES:
+			var promise_id := str(promise["id"])
+			_button(_content, "Promise: %s" % str(promise["text"]), func() -> void: _do_promise(promise_id), Color("2b333d"))
+	if int(snap["days_to_election"]) <= 0:
+		_button(_content, "Open election night", _do_election, Color("2f6d4a"))
+	if int(snap["last_result"].size()) > 0:
+		var result: Dictionary = snap["last_result"]
+		panel_stub_heading("Last result")
+		for line in result.get("lines", []):
+			_label(_content, str(line), 16, Color("c9d1db"))
+		for line in result.get("seat_lines", []):
+			_label(_content, str(line), 16, Color("c9d1db"))
+	if int(snap["stage"]) >= 2:
+		panel_stub_heading("Laws")
+		panel_stub_note("Each law changes the city. Every law has winners and losers.")
+		var laws: Array = snap["laws"]
+		for law in Politics.LAWS:
+			var law_id := str(law["id"])
+			if laws.has(law_id):
+				_label(_content, "In force: " + str(law["name"]), 16, Color("8ee0a0"))
+			else:
+				_button(_content, "Pass: %s ($%d)" % [str(law["name"]), int(law["cost"])],
+					func() -> void: _do_law(law_id), Color("2f4763"))
+	if int(snap["stage"]) > 1:
+		_button(_content, "Step down one step", _do_step_down, Color("6b3535"))
+
+func _show_economy() -> void:
+	var snap: Dictionary = life.economy_snapshot()
+	if not _notice.is_empty():
+		_label(_content, _notice, 16, Color("c9d1db"))
+	panel_stub_heading("City economy - %s" % str(snap["cycle_name"]))
+	_row(_content, "Inflation", "%+d%%" % int(snap["inflation"]))
+	_row(_content, "Wages", "%d%%" % int(round(float(snap["wage_index"]) * 100.0)))
+	_row(_content, "Rent level", "%d%%" % int(round(float(snap["rent_index"]) * 100.0)))
+	_row(_content, "Loan rate", "%.1f%% a month" % (float(snap["loan_rate"]) * 100.0))
+	_row(_content, "Savings rate", "%.1f%% a month" % (float(snap["savings_rate"]) * 100.0))
+	if (snap["history"] as Array).is_empty():
+		panel_stub_note("No price history yet. Sleep one day to start the chart.")
+	else:
+		var chart := EconomyChart.new()
+		_content.add_child(chart)
+		chart.set_points(snap["history"])
+		panel_stub_note("Last 30 days: bread, milk and coffee.")
+	panel_stub_heading("Today's prices")
+	for row in snap["rows"]:
+		var text := "%s %s $%d" % [str(row["arrow"]), str(row["name"]), int(row["price"])]
+		_row(_content, text, "was $%d, %s" % [int(row["yesterday"]), str(row["change"])])
+	var drivers: Array = snap["drivers"]
+	if not drivers.is_empty():
+		panel_stub_heading("Why prices move")
+		for line in drivers:
+			_label(_content, "- " + str(line), 16, Color("c9d1db"))
+	panel_stub_heading("Store goods at home")
+	var stock_map: Dictionary = snap["stock"]
+	for stock_id in ["bread", "milk", "coffee"]:
+		var stock_key := str(stock_id)
+		var stock_price: int = life.economy_good_price(stock_key)
+		var held: int = int(stock_map.get(stock_key, 0))
+		_row(_content, "%s (%d held)" % [stock_key.capitalize(), held], "$%d each" % stock_price)
+		_button(_content, "Buy 1 %s for $%d" % [stock_key, stock_price],
+			func() -> void: _do_stock(stock_key, true), Color("2f6d4a"))
+		_button(_content, "Sell 1 %s for $%d" % [stock_key, stock_price],
+			func() -> void: _do_stock(stock_key, false), Color("6b5a35"))
+	panel_stub_heading("Your money")
+	_row(_content, "Wallet", _money_text(life.money))
+	_row(_content, "Savings", _money_text(life.bank))
+	_row(_content, "Loan", _money_text(life.loan))
+	_button(_content, "Save $100", func() -> void: _do_bank_action("deposit"), Color("2f6d4a"))
+	_button(_content, "Take $100 out", func() -> void: _do_bank_action("withdraw"), Color("2b333d"))
+	_button(_content, "Take a $2000 loan", func() -> void: _do_bank_action("loan"), Color("6b5a35"))
+	_button(_content, "Repay $100 of the loan", func() -> void: _do_bank_action("repay"), Color("2b333d"))
+
+func _do_join_party(party_id: String) -> void:
+	_notice = str(life.join_party(party_id)["reason"])
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_speech(spot_id: String) -> void:
+	_notice = str(life.do_campaign_action("speech", spot_id)["reason"])
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_campaign(action: String) -> void:
+	_notice = str(life.do_campaign_action(action)["reason"])
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_promise(promise_id: String) -> void:
+	_notice = str(life.make_promise(promise_id)["reason"])
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_bribe(take: bool) -> void:
+	var result: Dictionary = life.take_bribe() if take else life.refuse_bribe()
+	_notice = str(result["reason"])
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_donor(take: bool) -> void:
+	var result: Dictionary = life.accept_donor() if take else life.refuse_donor()
+	_notice = str(result["reason"])
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_scandal(choice: String) -> void:
+	_notice = str(life.answer_scandal(choice)["reason"])
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_step_down() -> void:
+	_notice = str(life.step_down("You stepped down one step.")["reason"])
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_law(law_id: String) -> void:
+	var result: Dictionary = life.pass_law(law_id)
+	_notice = str(result["reason"])
+	if bool(result.get("ok", false)):
+		var law: Dictionary = result.get("law", {})
+		_notice += " Winners: %s. Losers: %s." % [str(law.get("winners", "")), str(law.get("losers", ""))]
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_election() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var result: Dictionary = life.hold_political_election(rng, true)
+	_notice = str(result.get("reason", ""))
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_stock(good_id: String, buy: bool) -> void:
+	var result: Dictionary
+	if buy:
+		result = life.buy_good_stock(good_id)
+	else:
+		result = life.sell_good_stock(good_id)
+	_notice = str(result["reason"])
+	settings_changed.emit()
+	_select("Economy")
+
+func _do_bank_action(action: String) -> void:
+	var result: Dictionary
+	match action:
+		"deposit":
+			result = life.bank_deposit(100)
+		"withdraw":
+			result = life.bank_withdraw(100)
+		"loan":
+			result = life.take_loan()
+		_:
+			result = life.repay_loan(100)
+	_notice = str(result["reason"])
+	settings_changed.emit()
+	_select("Economy")
+
 func _show_news() -> void:
 	var city: Dictionary = life.city
 	_row(_content, "Public mood", "%d" % int(round(float(city.get("public_mood", 50.0)))))
 	_row(_content, "Pay level", "%d%%" % int(round(float(city.get("pay_index", 1.0)) * 100.0)))
 	_row(_content, "Prices", "%d%%" % int(round(float(city.get("price_index", 1.0)) * 100.0)))
+	_row(_content, "Economy cycle", life.economy_snapshot()["cycle_name"])
+	_row(_content, "Inflation", "%+d%%" % int(life.economy_snapshot()["inflation"]))
 	_row(_content, "People speak of you", "%d" % life.reputation)
 	_label(_content, CityState.quote(city, life.reputation), 16, Color("f6e7c8"))
 	_label(_content, "City news", 16, Color("8d99a8"))
