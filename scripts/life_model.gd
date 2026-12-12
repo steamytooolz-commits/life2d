@@ -1671,7 +1671,7 @@ func eat_meal() -> Dictionary:
 	if money < 5:
 		return {"ok": false, "reason": "You need $5 for a meal."}
 	money -= 5
-	add_need("hunger", 30.0)
+	add_need("hunger", 30.0 + float(home_effects().get("hunger_home", 0.0)))
 	add_stat("health", 1.0)
 	add_skill("cooking", 1.0)
 	return {"ok": true, "reason": "You ate a meal."}
@@ -1680,13 +1680,13 @@ func cook_meal() -> Dictionary:
 	if money < 2:
 		return {"ok": false, "reason": "You need $2 for food."}
 	money -= 2
-	add_need("hunger", 25.0)
+	add_need("hunger", 25.0 + float(home_effects().get("hunger_home", 0.0)))
 	add_stat("happiness", 2.0)
 	add_skill("cooking", 3.0)
 	return {"ok": true, "reason": "You cooked a meal at home."}
 
 func take_shower() -> Dictionary:
-	add_need("hygiene", 45.0)
+	add_need("hygiene", 45.0 + float(home_effects().get("hygiene_home", 0.0)))
 	add_stat("happiness", 1.0)
 	return {"ok": true, "reason": "You feel clean again."}
 

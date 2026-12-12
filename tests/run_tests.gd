@@ -1991,6 +1991,18 @@ func test_furniture_effects() -> void:
 	var happy_before: float = fitted.get_stat("happiness")
 	fitted.advance_day(_rng(3))
 	check(fitted.get_stat("happiness") >= happy_before, "the plant and rug lift happiness")
+	fitted.set_need("hygiene", 5.0)
+	bare.set_need("hygiene", 5.0)
+	fitted.take_shower()
+	bare.take_shower()
+	check(fitted.get_need("hygiene") > bare.get_need("hygiene"), "the home shower cleans better")
+	fitted.set_need("hunger", 5.0)
+	bare.set_need("hunger", 5.0)
+	fitted.money = 100
+	bare.money = 100
+	fitted.eat_meal()
+	bare.eat_meal()
+	check(fitted.get_need("hunger") > bare.get_need("hunger"), "the home kitchen fills hunger better")
 	print("Home: score %d, energy %.0f vs bare %.0f, effects %s" % [fitted.home_score(), fitted.get_need("energy"), bare.get_need("energy"), str(effects)])
 
 func test_nicer_home_visitor() -> void:
