@@ -33,6 +33,21 @@ func _run() -> void:
 	main.phone.close()
 	await create_timer(0.3).timeout
 
+	state.life.last_crime = "car"
+	main.justice.show_court()
+	await process_frame
+	_check(main.door_panel, "court card")
+	for text in _texts(main.door_panel):
+		if text.length() > 2:
+			print("  COURT: ", text)
+	main.door_panel.close()
+	await create_timer(0.3).timeout
+	main.justice.show_fall({"broke_legs": true, "odds": 5.5, "roll": 2.0})
+	await process_frame
+	_check(main.door_panel, "injury card")
+	main.door_panel.close()
+	await create_timer(0.3).timeout
+
 	main._open_map()
 	await process_frame
 	_check(main.map_panel, "map")

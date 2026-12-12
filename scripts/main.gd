@@ -54,6 +54,7 @@ var weather_fx: Control
 var officers: Array = []
 var _chase_shake := 0.0
 var _wet_run_time := 0.0
+var _last_storm_day := -1
 var _crime_timer := 0.0
 var _rng := RandomNumberGenerator.new()
 
@@ -133,7 +134,7 @@ func _ready() -> void:
 	hud.skip_day_pressed.connect(_sleep_now)
 	hud.action_pressed.connect(_use_action)
 	hud.run_changed.connect(func(value: bool) -> void: player.running = value)
-	hud.jump_pressed.connect(func() -> void: player.request_jump(0.25))
+	hud.jump_pressed.connect(func(hold: float) -> void: player.request_jump(hold))
 	hud.refresh(GameState.life, clock.speed)
 	hud.minimap.setup(city, player)
 	GameState.state_changed.connect(_refresh)
@@ -219,6 +220,9 @@ func _on_weather_changed() -> void:
 	var weather := str(GameState.life.weather)
 	weather_fx.set_weather(weather)
 	city.set_wet(WeatherData.is_wet(weather))
+	if weather == "storm" and _last_storm_day != GameState.life.day:
+		_last_storm_day = GameState.life.day
+		hud.show_message("Storm", "Wind threw leaves. A branch fell and the bus is stopped.", 4.0)
 
 ## Wet and slippery ground can twist an ankle if you keep running on it.
 func _update_risk(delta: float) -> void:

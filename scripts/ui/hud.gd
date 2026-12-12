@@ -8,7 +8,7 @@ signal speed_pressed(value: int)
 signal skip_day_pressed
 signal action_pressed
 signal run_changed(value: bool)
-signal jump_pressed
+signal jump_pressed(hold: float)
 
 const StatBar = preload("res://scripts/ui/stat_bar.gd")
 const MinimapView = preload("res://scripts/ui/minimap_view.gd")
@@ -46,6 +46,8 @@ var _toast_time := 0.0
 var _status_label: Label
 var _stamina: Control
 var _run_button: Button
+var _jump_holding := false
+var _jump_hold := 0.0
 
 func _ready() -> void:
 	layer = 10
@@ -181,7 +183,10 @@ func _ready() -> void:
 	jump.offset_bottom = -88
 	_style_button(jump, Color("33506b"))
 	jump.add_theme_font_size_override("font_size", 17)
-	jump.pressed.connect(func() -> void: jump_pressed.emit())
+	jump.button_down.connect(func() -> void:
+		_jump_holding = true
+		_jump_hold = 0.0)
+	jump.button_up.connect(_release_jump)
 	root.add_child(jump)
 
 	_run_button = Button.new()
@@ -268,7 +273,14 @@ func _ready() -> void:
 
 var _action: Button
 
+func _release_jump() -> void:
+	if _jump_holding:
+		_jump_holding = false
+		jump_pressed.emit(clampf(_jump_hold, 0.0, 1.2))
+
 func _process(delta: float) -> void:
+	if _jump_holding:
+		_jump_hold += delta
 	if _toast_time > 0.0:
 		_toast_time -= delta
 		if _toast_time <= 0.0:
