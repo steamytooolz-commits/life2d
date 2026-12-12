@@ -17,6 +17,7 @@ const Weather = preload("res://data/weather.gd")
 const LifeModel = preload("res://scripts/life_model.gd")
 const Politics = preload("res://data/politics.gd")
 const Economy = preload("res://data/economy.gd")
+const WorkTasks = preload("res://data/work_tasks.gd")
 const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Politics", "Economy", "Dynasty", "Rivals", "Market", "Paper", "Settings"]
 
 class EconomyChart extends Control:
@@ -407,6 +408,9 @@ func _show_jobs() -> void:
 		_row(_content, "Place", str(job.get("place", "")).capitalize())
 		_row(_content, "Shift now", life.shift_status())
 		_row(_content, "Warnings / strikes", "%d / %d" % [int(life.shift_warnings), int(life.shift_strikes)])
+		_row(_content, "Work task", WorkTasks.task_name(WorkTasks.task_for_job(str(life.career_id))))
+		_row(_content, "Boss standing", "%d" % int(life.boss_standing))
+		_row(_content, "Raises", "%d" % int(life.career_raises))
 		panel_stub_note("Go to your workplace at the shift start to work. Late means a warning.")
 		_button(_content, "Quit this job", _do_quit_career, Color("6b3535"))
 		return

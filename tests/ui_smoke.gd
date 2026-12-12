@@ -135,7 +135,48 @@ func _run() -> void:
 	main._open_door(door)
 	await process_frame
 	_check(main.door_panel, "shop door")
+	state.life.money = 5000
+	main.screens._furniture_shop(0)
+	await process_frame
+	_check(main.door_panel, "shop furniture page")
 	main.door_panel.close()
+	await create_timer(0.3).timeout
+
+	# The home room editor: buy, place, tick, guest and close.
+	state.life.money = 8000
+	main.home_editor.open()
+	await process_frame
+	_check(main.home_editor, "home room editor")
+	main.home_editor._buy("bed")
+	main.home_editor.place_at(0, 0)
+	main.home_editor._confirm()
+	await process_frame
+	_check(main.home_editor, "home room with bed")
+	print("HOME ROOM: score %d, items %d, saved %s" % [state.life.home_score(), state.life.home_layout.size(), str(state.life.home_layout_saved)])
+	main.home_editor._close()
+	await create_timer(0.3).timeout
+
+	# The interactive work task: play every round at the mall.
+	state.life.shift_done = false
+	state.life.shift_day = state.life.day
+	state.life.minutes = 8.0 * 60.0
+	main.door_panel.close()
+	main._open_door(mall)
+	await process_frame
+	main.work_panel.open(mall)
+	await process_frame
+	_check(main.work_panel, "work task panel")
+	var guard := 0
+	while main.work_panel._playing and guard < 8:
+		guard += 1
+		var task_session: Dictionary = main.work_panel.session
+		var round_data: Dictionary = task_session["rounds"][int(task_session["index"])]
+		main.work_panel._choose(int(round_data["answer"]))
+		await process_frame
+	await process_frame
+	_check(main.work_panel, "work task result")
+	print("WORK UI: score %d, pay %d, standing %d" % [state.life.last_work_score, state.life.last_work_pay, state.life.boss_standing])
+	main.work_panel._close()
 	await create_timer(0.3).timeout
 
 	main._sleep_now()

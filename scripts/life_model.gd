@@ -15,6 +15,8 @@ const Economy = preload("res://data/economy.gd")
 const Politics = preload("res://data/politics.gd")
 const Homes = preload("res://data/homes.gd")
 const ShopItems = preload("res://data/shop_items.gd")
+const Furniture = preload("res://data/furniture.gd")
+const WorkTasks = preload("res://data/work_tasks.gd")
 const CityState = preload("res://scripts/city_state.gd")
 
 const START_AGE := 8
@@ -123,6 +125,20 @@ var retired := false
 var home_kind := "family"
 var rent := 0
 var mortgage_left := 0
+# Piece 4E: the room layout and the furniture waiting to be placed.
+var home_layout: Array = []
+var home_storage: Array = []
+var home_next_uid := 1
+var home_layout_saved := true
+var home_rest_bonus := 0.0
+var home_visits: Array[String] = []
+
+# Piece 4E: interactive work results.
+var boss_standing := 50
+var career_raises := 0
+var work_scores: Array[int] = []
+var last_work_score := 0
+var last_work_pay := 0
 
 # Health and money trouble.
 var is_ill := false
@@ -303,6 +319,17 @@ func start(player_name: String, family_background: String) -> void:
 	shift_warnings = 0
 	shift_strikes = 0
 	shifts_worked = 0
+	home_layout.clear()
+	home_storage.clear()
+	home_next_uid = 1
+	home_layout_saved = true
+	home_rest_bonus = 0.0
+	home_visits.clear()
+	boss_standing = 50
+	career_raises = 0
+	work_scores.clear()
+	last_work_score = 0
+	last_work_pay = 0
 	gig_rating = 5.0
 	gig_done = 0
 	gig_active = {}
@@ -817,6 +844,279 @@ func _end_shift_day(summary: Dictionary) -> void:
 		self.job = "Unemployed"
 		salary = 0
 		shift_done = true
+
+# ---------------------------------------------------------------- home room
+
+func furniture_price(item_id: String, mall: bool = false) -> int:
+	return Furniture.shop_price(city, item_id, mall)
+
+func buy_furniture(item_id: String, mall: bool = false) -> Dictionary:
+	if home_kind == "homeless":
+		return {"ok": false, "reason": "You need a home first."}
+	var item: Dictionary = Furniture.get_item(item_id)
+	if item.is_empty():
+		return {"ok": false, "reason": "There is no such furniture."}
+	var price := furniture_price(item_id, mall)
+	if money < price:
+		return {"ok": false, "reason": "You need $%d for the %s." % [price, str(item["name"])]}
+	money -= price
+	home_storage.append({"id": item_id, "paid": price})
+	home_layout_saved = false
+	add_log_line("You bought a %s for $%d." % [str(item["name"]), price])
+	return {"ok": true, "price": price, "reason": "You bought a %s. Place it in the room." % str(item["name"])}
+
+func furniture_fits(item_id: String, x: int, y: int, rot: int, ignore_uid: int = -1) -> bool:
+	var item: Dictionary = Furniture.get_item(item_id)
+	if item.is_empty() or not Furniture.fits(item, x, y, rot):
+		return false
+	var size := Furniture.footprint(item, rot)
+	for placed in home_layout:
+		if int(placed.get("uid", -1)) == ignore_uid:
+			continue
+		var other: Dictionary = Furniture.get_item(str(placed.get("id", "")))
+		if other.is_empty():
+			continue
+		var other_pos := Vector2i(int(placed.get("x", 0)), int(placed.get("y", 0)))
+		var other_size := Furniture.footprint(other, int(placed.get("rot", 0)))
+		if Furniture.overlaps(Vector2i(x, y), size, other_pos, other_size):
+			return false
+	return true
+
+func place_furniture(storage_index: int, x: int, y: int, rot: int = 0) -> Dictionary:
+	if storage_index < 0 or storage_index >= home_storage.size():
+		return {"ok": false, "reason": "Choose a furniture item first."}
+	var stored: Dictionary = home_storage[storage_index]
+	var item_id := str(stored.get("id", ""))
+	if not furniture_fits(item_id, x, y, rot):
+		return {"ok": false, "reason": "That spot is full or outside the room."}
+	home_storage.remove_at(storage_index)
+	home_layout.append({"uid": home_next_uid, "id": item_id, "x": x, "y": y, "rot": rot,
+		"paid": int(stored.get("paid", 0))})
+	home_next_uid += 1
+	home_layout_saved = false
+	return {"ok": true, "uid": home_next_uid - 1, "reason": "Placed. Tap the tick to save the room."}
+
+func furniture_index(uid: int) -> int:
+	for i in range(home_layout.size()):
+		if int(home_layout[i].get("uid", -1)) == uid:
+			return i
+	return -1
+
+func move_furniture(uid: int, x: int, y: int) -> Dictionary:
+	var index := furniture_index(uid)
+	if index < 0:
+		return {"ok": false, "reason": "That item is not in the room."}
+	var placed: Dictionary = home_layout[index]
+	if not furniture_fits(str(placed["id"]), x, y, int(placed.get("rot", 0)), uid):
+		return {"ok": false, "reason": "That spot is full or outside the room."}
+	placed["x"] = x
+	placed["y"] = y
+	home_layout_saved = false
+	return {"ok": true, "reason": "Moved. Tap the tick to save."}
+
+func rotate_furniture(uid: int) -> Dictionary:
+	var index := furniture_index(uid)
+	if index < 0:
+		return {"ok": false, "reason": "That item is not in the room."}
+	var placed: Dictionary = home_layout[index]
+	var next_rot := (int(placed.get("rot", 0)) + 1) % 2
+	if not furniture_fits(str(placed["id"]), int(placed["x"]), int(placed["y"]), next_rot, uid):
+		return {"ok": false, "reason": "There is no room to turn it here."}
+	placed["rot"] = next_rot
+	home_layout_saved = false
+	return {"ok": true, "reason": "Turned. Tap the tick to save."}
+
+func sell_furniture(uid: int) -> Dictionary:
+	var index := furniture_index(uid)
+	if index < 0:
+		return {"ok": false, "reason": "That item is not in the room."}
+	var placed: Dictionary = home_layout[index]
+	var item_id := str(placed["id"])
+	var refund := Furniture.sell_value(furniture_price(item_id), int(placed.get("paid", 0)))
+	home_layout.remove_at(index)
+	money += refund
+	home_layout_saved = false
+	add_log_line("You sold a %s for $%d." % [str(Furniture.get_item(item_id).get("name", item_id)), refund])
+	return {"ok": true, "refund": refund, "reason": "Sold. You get back $%d, less than you paid." % refund}
+
+func sell_stored_furniture(storage_index: int) -> Dictionary:
+	if storage_index < 0 or storage_index >= home_storage.size():
+		return {"ok": false, "reason": "Choose an item to sell."}
+	var stored: Dictionary = home_storage[storage_index]
+	var item_id := str(stored.get("id", ""))
+	var refund := Furniture.sell_value(furniture_price(item_id), int(stored.get("paid", 0)))
+	home_storage.remove_at(storage_index)
+	money += refund
+	return {"ok": true, "refund": refund, "reason": "Sold for $%d." % refund}
+
+func confirm_home_layout() -> void:
+	home_layout_saved = true
+	add_log_line("You saved your room layout.")
+
+func home_effects() -> Dictionary:
+	var out := {"sleep_energy": 0.0, "fun_daily": 0.0, "smarts_study": 0.0,
+		"fitness_home": 0.0, "happiness_daily": 0.0, "hygiene_home": 0.0, "hunger_home": 0.0}
+	if home_kind == "homeless":
+		return out
+	for placed in home_layout:
+		var item: Dictionary = Furniture.get_item(str(placed.get("id", "")))
+		if item.is_empty():
+			continue
+		var key := str(item.get("effect", ""))
+		if out.has(key):
+			out[key] = float(out[key]) + float(item.get("amount", 0.0))
+	return out
+
+## A score for the room. More and better items make a nicer home.
+func home_score() -> int:
+	if home_kind == "homeless":
+		return 0
+	var total := 0.0
+	var kinds: Array[String] = []
+	for placed in home_layout:
+		var item: Dictionary = Furniture.get_item(str(placed.get("id", "")))
+		if item.is_empty():
+			continue
+		total += float(item.get("units", 0.2)) * 12.0
+		if not kinds.has(str(item["id"])):
+			kinds.append(str(item["id"]))
+	total += float(kinds.size()) * 3.0
+	return clampi(int(round(total)), 0, 100)
+
+func guest_reaction() -> Dictionary:
+	var score := home_score()
+	if score >= 70:
+		return {"score": score, "text": "This home feels warm and rich. What a place!", "mood": 3}
+	if score >= 40:
+		return {"score": score, "text": "This is a nice, comfortable home.", "mood": 2}
+	if score >= 15:
+		return {"score": score, "text": "It is simple, but it is clean and yours.", "mood": 1}
+	return {"score": score, "text": "The room is bare. There is nowhere to sit.", "mood": 0}
+
+func host_guest(guest_name: String = "Neighbour") -> Dictionary:
+	if home_kind == "homeless":
+		return {"ok": false, "reason": "You have no home to invite anyone to."}
+	var reaction := guest_reaction()
+	var mood := int(reaction["mood"])
+	add_stat("happiness", 2.0 + float(mood) * 2.0)
+	add_skill("charm", 0.5 + float(mood) * 0.5)
+	if not home_visits.has(guest_name):
+		home_visits.append(guest_name)
+	add_log_line("%s visited your home: %s" % [guest_name, str(reaction["text"])])
+	return {"ok": true, "name": guest_name, "score": int(reaction["score"]),
+		"reaction": str(reaction["text"]), "mood": mood}
+
+func study_at_home() -> Dictionary:
+	if home_kind == "homeless":
+		return {"ok": false, "reason": "You need a home to study in."}
+	var gain := 1.0 + float(home_effects().get("smarts_study", 0.0))
+	add_stat("smarts", gain)
+	advance_clock(60.0)
+	add_need("energy", -4.0)
+	return {"ok": true, "gain": gain, "reason": "You studied at home. Smarts +%d." % int(round(gain))}
+
+func exercise_at_home() -> Dictionary:
+	if home_kind == "homeless":
+		return {"ok": false, "reason": "You need a home to exercise in."}
+	var gain := 1.0 + float(home_effects().get("fitness_home", 0.0))
+	add_stat("fitness", gain)
+	add_skill("fitness", 0.5)
+	advance_clock(60.0)
+	add_need("energy", -8.0)
+	return {"ok": true, "gain": gain, "reason": "You trained at home. Fitness +%d." % int(round(gain))}
+
+func rest_at_home() -> Dictionary:
+	if home_kind == "homeless":
+		return {"ok": false, "reason": "You need a home to rest in."}
+	var fx := home_effects()
+	add_need("energy", 12.0 + float(fx.get("sleep_energy", 0.0)) * 0.5)
+	add_need("fun", float(fx.get("fun_daily", 0.0)))
+	add_stat("happiness", float(fx.get("happiness_daily", 0.0)))
+	advance_clock(60.0)
+	return {"ok": true, "reason": "You rested at home."}
+
+## Start the interactive task for today's shift. The UI plays it for up to one minute.
+func start_work_task(seed_value: int = 1) -> Dictionary:
+	if career_id == "":
+		return {"ok": false, "reason": "You have no shift job."}
+	var job: Dictionary = career_job()
+	if job.is_empty():
+		return {"ok": false, "reason": "Your old job is gone."}
+	if shift_today().is_empty():
+		return {"ok": false, "reason": "You are not on the rota today."}
+	if shift_stolen_day == day:
+		return {"ok": false, "reason": "%s took your shift today." % shift_stolen_by}
+	if shift_done:
+		return {"ok": false, "reason": "You already worked today."}
+	if not Economy.job_open(city, str(job["id"])):
+		return {"ok": false, "reason": "This workplace is closed in the recession."}
+	var now: float = minutes / 60.0
+	var start := float(job["start"])
+	if now < start - 0.5:
+		return {"ok": false, "reason": "Your shift starts at %02d:00." % int(start)}
+	if now > start + 4.0:
+		return {"ok": false, "reason": "You came too late for this shift."}
+	var session: Dictionary = WorkTasks.make_session(str(job["id"]), seed_value + day * 31 + int(minutes))
+	return {"ok": true, "session": session, "job": job, "late": now > start + 0.25,
+		"task": str(session["task"]), "reason": "Task started: %s." % WorkTasks.task_name(str(session["task"]))}
+
+func finish_work_task(session: Dictionary, late: bool = false) -> Dictionary:
+	if career_id == "" or shift_done:
+		return {"ok": false, "reason": "You cannot work this shift now."}
+	var job: Dictionary = career_job()
+	var rounds: Array = session.get("rounds", [])
+	if job.is_empty() or rounds.is_empty():
+		return {"ok": false, "reason": "The task is not ready."}
+	if int(session.get("index", 0)) < rounds.size():
+		return {"ok": false, "reason": "Finish the task first."}
+	if late:
+		shift_warnings += 1
+	var score := int(session.get("score", 0))
+	var value := WorkTasks.grade(score, rounds.size())
+	var pay := WorkTasks.pay_for(job, score, rounds.size())
+	pay = int(round(float(pay) * (1.0 + 0.08 * float(career_raises)) * Economy.wage_index(city)))
+	shift_done = true
+	shifts_worked += 1
+	last_work_score = score
+	last_work_pay = pay
+	money += pay
+	advance_clock(float(job["len"]) * 60.0)
+	add_need("energy", -12.0 - float(job["len"]))
+	add_need("hunger", -6.0)
+	raise_job_skill(str(job["skill"]), 1.0 + float(value) / 50.0)
+	if bool(job.get("physical", false)):
+		add_stat("fitness", 0.5)
+	work_scores.append(score)
+	if work_scores.size() > 30:
+		work_scores.remove_at(0)
+	var note := ""
+	if value >= 85:
+		boss_standing = mini(100, boss_standing + 8)
+		if career_raises < 5:
+			career_raises += 1
+			if career_raises % 2 == 0:
+				promotions += 1
+			note = "The boss is pleased. You got a raise and now earn 8%% more."
+		else:
+			note = "The boss is very pleased with your work."
+	elif value >= 45:
+		boss_standing = mini(100, boss_standing + 2)
+		note = "The boss is happy enough with the shift."
+	else:
+		boss_standing = maxi(0, boss_standing - 12)
+		shift_warnings += 1
+		note = "The boss is not happy. Warning %d of 3." % shift_warnings
+		if shift_warnings >= 3:
+			note = "The boss sacked you after three warnings."
+			add_moment("You lost your job after poor work.")
+			career_id = ""
+			employed = false
+			self.job = "Unemployed"
+			salary = 0
+	add_log_line("Work task: %d points, $%d. %s" % [score, pay, note])
+	return {"ok": true, "score": score, "grade": value, "pay": pay, "note": note,
+		"standing": boss_standing, "raise": value >= 85, "sacked": career_id == "",
+		"warnings": shift_warnings, "reason": "Score %d. Pay $%d. %s" % [score, pay, note]}
 
 ## Work the shift at the right workplace. Late means a warning.
 func work_shift_at(place_kind: String, rng: RandomNumberGenerator) -> Dictionary:
@@ -1338,7 +1638,12 @@ func drink_water() -> Dictionary:
 ## Drains the needs for the minutes that passed in the game clock.
 func apply_minutes(amount: float) -> void:
 	var hours := amount / 60.0
-	add_need("energy", -HOUR_ENERGY * Weather.energy_drain(weather) * hours)
+	var energy_drain := HOUR_ENERGY * Weather.energy_drain(weather) * hours
+	if home_rest_bonus > 0.0:
+		var used := minf(home_rest_bonus, energy_drain)
+		home_rest_bonus -= used
+		energy_drain -= used
+	add_need("energy", -energy_drain)
 	add_need("hunger", -HOUR_HUNGER * hours)
 	add_need("hygiene", -HOUR_HYGIENE * hours)
 	add_need("fun", -HOUR_FUN * hours)
@@ -2514,6 +2819,11 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 		summary["lines"].append(str(line))
 	_paper_tick(social_rng)
 	set_need("energy", 100.0)
+	var home_fx := home_effects()
+	home_rest_bonus = float(home_fx.get("sleep_energy", 0.0))
+	if home_kind != "homeless":
+		add_need("fun", float(home_fx.get("fun_daily", 0.0)))
+		add_stat("happiness", float(home_fx.get("happiness_daily", 0.0)))
 	add_need("hunger", -12.0)
 	add_need("hygiene", -8.0)
 	add_need("fun", -2.0)
@@ -2699,6 +3009,10 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 		summary["lines"].append("A new moment waits on your phone.")
 
 	summary["left"] = money
+	if last_work_score > 0 or last_work_pay > 0:
+		summary["work_score"] = last_work_score
+		summary["work_pay"] = last_work_pay
+		summary["lines"].append("Work task score %d. Shift pay $%d." % [last_work_score, last_work_pay])
 	last_day = summary
 	return summary
 
@@ -2824,6 +3138,17 @@ func to_dict() -> Dictionary:
 		"promotions": promotions,
 		"retired": retired,
 		"home_kind": home_kind,
+		"home_layout": home_layout.duplicate(true),
+		"home_storage": home_storage.duplicate(true),
+		"home_next_uid": home_next_uid,
+		"home_layout_saved": home_layout_saved,
+		"home_rest_bonus": snappedf(home_rest_bonus, 0.1),
+		"home_visits": home_visits.duplicate(),
+		"boss_standing": boss_standing,
+		"career_raises": career_raises,
+		"work_scores": work_scores.duplicate(),
+		"last_work_score": last_work_score,
+		"last_work_pay": last_work_pay,
 		"rent": rent,
 		"mortgage_left": mortgage_left,
 		"is_ill": is_ill,
@@ -2940,6 +3265,36 @@ func from_dict(data: Dictionary) -> void:
 	promotions = int(data.get("promotions", 0))
 	retired = bool(data.get("retired", false))
 	home_kind = str(data.get("home_kind", "family"))
+	home_layout.clear()
+	for saved_item in data.get("home_layout", []):
+		if typeof(saved_item) != TYPE_DICTIONARY:
+			continue
+		var placed: Dictionary = saved_item
+		if not Furniture.has(str(placed.get("id", ""))):
+			continue
+		home_layout.append({"uid": int(placed.get("uid", home_layout.size() + 1)),
+			"id": str(placed["id"]), "x": clampi(int(placed.get("x", 0)), 0, Furniture.GRID_W - 1),
+			"y": clampi(int(placed.get("y", 0)), 0, Furniture.GRID_H - 1),
+			"rot": int(placed.get("rot", 0)) % 2, "paid": int(placed.get("paid", 0))})
+	home_storage.clear()
+	for saved_store in data.get("home_storage", []):
+		if typeof(saved_store) != TYPE_DICTIONARY:
+			continue
+		if Furniture.has(str(saved_store.get("id", ""))):
+			home_storage.append({"id": str(saved_store["id"]), "paid": int(saved_store.get("paid", 0))})
+	home_next_uid = int(data.get("home_next_uid", home_layout.size() + 1))
+	home_layout_saved = bool(data.get("home_layout_saved", true))
+	home_rest_bonus = float(data.get("home_rest_bonus", 0.0))
+	home_visits.clear()
+	for guest in data.get("home_visits", []):
+		home_visits.append(str(guest))
+	boss_standing = clampi(int(data.get("boss_standing", 50)), 0, 100)
+	career_raises = clampi(int(data.get("career_raises", 0)), 0, 5)
+	work_scores.clear()
+	for saved_score in data.get("work_scores", []):
+		work_scores.append(int(saved_score))
+	last_work_score = int(data.get("last_work_score", 0))
+	last_work_pay = int(data.get("last_work_pay", 0))
 	rent = int(data.get("rent", 0))
 	mortgage_left = int(data.get("mortgage_left", 0))
 	is_ill = bool(data.get("is_ill", false))

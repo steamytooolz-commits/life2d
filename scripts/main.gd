@@ -7,6 +7,8 @@ const HudScript = preload("res://scripts/ui/hud.gd")
 const TouchScript = preload("res://scripts/ui/touch_controls.gd")
 const DoorPanelScript = preload("res://scripts/ui/door_panel.gd")
 const DoorScreensScript = preload("res://scripts/ui/door_screens.gd")
+const HomeEditorScript = preload("res://scripts/ui/home_editor.gd")
+const WorkTaskScript = preload("res://scripts/ui/work_task_panel.gd")
 const DeathScreenScript = preload("res://scripts/ui/death_screen.gd")
 const PhoneScript = preload("res://scripts/ui/phone.gd")
 const MapPanelScript = preload("res://scripts/ui/city_map_panel.gd")
@@ -34,6 +36,8 @@ var hud: CanvasLayer
 var controls: Control
 var door_panel: CanvasLayer
 var screens: RefCounted
+var home_editor: CanvasLayer
+var work_panel: CanvasLayer
 var death_screen: CanvasLayer
 var phone: CanvasLayer
 var map_panel: CanvasLayer
@@ -151,7 +155,20 @@ func _ready() -> void:
 	door_panel.closed.connect(_on_panel_closed)
 	screens = DoorScreensScript.new(door_panel, GameState.life, _on_life_changed)
 	screens.on_sleep = _sleep_now
+	screens.on_start_work = _start_work_task
 	justice = JusticeScript.new(door_panel, GameState.life, _on_life_changed)
+
+	home_editor = HomeEditorScript.new()
+	home_editor.name = "HomeEditor"
+	home_editor.setup(GameState.life, _on_life_changed, _sleep_now)
+	add_child(home_editor)
+	home_editor.closed.connect(_on_panel_closed)
+
+	work_panel = WorkTaskScript.new()
+	work_panel.name = "WorkTaskPanel"
+	work_panel.setup(GameState.life, _on_life_changed)
+	add_child(work_panel)
+	work_panel.closed.connect(_on_work_task_closed)
 
 	map_panel = MapPanelScript.new()
 	map_panel.name = "MapPanel"
@@ -614,7 +631,22 @@ func _open_door(building: Dictionary) -> void:
 	if CityState.is_closed(GameState.life.city, str(building["name"]), GameState.life.day):
 		screens.show_closed(building, "The city news says this place is closed for a few days.")
 		return
+	# The home door opens the inside room, unless the player works from home today.
+	if str(building.get("kind", "")) == "home" and not GameState.life.can_work_shift_at("home"):
+		home_editor.open()
+		return
 	screens.open(building)
+
+func _start_work_task(building: Dictionary) -> void:
+	if not GameState.life.can_work_shift_at(str(building.get("kind", ""))):
+		return
+	work_panel.open(building)
+
+func _on_work_task_closed() -> void:
+	if door_panel.is_open():
+		door_panel.close()
+	else:
+		_on_panel_closed()
 
 # ---------------------------------------------------------------- day and panels
 
@@ -623,7 +655,7 @@ func _set_speed(value: int) -> void:
 	_refresh()
 
 func _sleep_now() -> void:
-	if get_tree().paused and not door_panel.is_open():
+	if get_tree().paused and not door_panel.is_open() and not home_editor.visible:
 		return
 	get_tree().paused = true
 	_sync_population()

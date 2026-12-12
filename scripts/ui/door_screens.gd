@@ -6,11 +6,14 @@ const ShopItems = preload("res://data/shop_items.gd")
 const Homes = preload("res://data/homes.gd")
 const LifeModel = preload("res://scripts/life_model.gd")
 const Economy = preload("res://data/economy.gd")
+const Furniture = preload("res://data/furniture.gd")
+const WorkTasks = preload("res://data/work_tasks.gd")
 
 var panel: CanvasLayer
 var life: RefCounted
 var on_change: Callable
 var on_sleep := Callable()
+var on_start_work := Callable()
 
 var _current: Dictionary = {}
 var _notice := ""
@@ -39,10 +42,18 @@ func _shift_card(building: Dictionary) -> void:
 	panel.row(body, "Warnings", "%d" % int(life.shift_warnings))
 	panel.row(body, "Strikes", "%d of 3" % int(life.shift_strikes))
 	panel.row(body, "Place", str(building.get("name", "")))
-	panel.note(body, "Be here at the shift start. Late means a warning. Missing a shift is a strike.")
+	var task := WorkTasks.task_for_job(str(job.get("id", "")))
+	panel.row(body, "Today's task", WorkTasks.task_name(task))
+	panel.note(body, "One short task, one minute. Your score sets today's pay and your standing with the boss.")
 	panel.divider(body)
-	panel.button(body, "Work the shift now", _do_shift, true, Color("2f6d4a"))
+	panel.button(body, "Start work task", _start_work, true, Color("2f6d4a"))
 	panel.button(body, "Look around first", func() -> void: _show(building), false, Color("2b333d"))
+
+func _start_work() -> void:
+	if on_start_work.is_valid():
+		on_start_work.call(_current)
+	else:
+		_do_shift()
 
 func _do_shift() -> void:
 	var result: Dictionary = life.work_shift_at(str(_current.get("kind", "")), _rng)
@@ -395,6 +406,33 @@ func _shop():
 		var text := "%s $%d %s %s" % [item["name"], price, Economy.arrow(life.city, good_id), change]
 		var can_buy: bool = life.money >= price and life.age >= int(item["min_age"])
 		panel.button(body, text, func() -> void: _do_buy(str(item["id"])), can_buy)
+	panel.divider(body)
+	panel.button(body, "Furniture corner", func() -> void: _furniture_shop(0), true, Color("6b5a35"))
+
+func _furniture_shop(start_index: int) -> void:
+	var mall: bool = str(_current.get("kind", "")) == "mall"
+	var body: VBoxContainer = panel.begin("Furniture - Mall" if mall else "Furniture - Shop", 300)
+	_notice_line(body, _notice_good)
+	panel.row(body, "Money", _money_text(life.money))
+	var index := start_index
+	while index < Furniture.count() and index < start_index + 6:
+		var item: Dictionary = Furniture.all()[index]
+		var price: int = life.furniture_price(str(item["id"]), mall)
+		var item_id := str(item["id"])
+		panel.button(body, "%s  $%d" % [str(item["name"]), price],
+			func() -> void: _do_buy_furniture(item_id, mall), life.money >= price)
+		index += 1
+	if index < Furniture.count():
+		panel.button(body, "More furniture", func() -> void: _furniture_shop(index), true, Color("2b333d"))
+	else:
+		panel.button(body, "Back to the shop", _shop, false, Color("2b333d"))
+
+func _do_buy_furniture(item_id: String, mall: bool) -> void:
+	var result: Dictionary = life.buy_furniture(item_id, mall)
+	_notice = str(result.get("reason", ""))
+	_notice_good = bool(result.get("ok", false))
+	on_change.call()
+	_furniture_shop(0)
 
 func _do_buy(item_id: String) -> void:
 	var result: Dictionary = life.buy_item(item_id)

@@ -17,6 +17,8 @@ const Art = preload("res://scripts/art_library.gd")
 const Economy = preload("res://data/economy.gd")
 const Politics = preload("res://data/politics.gd")
 const ShopItems = preload("res://data/shop_items.gd")
+const Furniture = preload("res://data/furniture.gd")
+const WorkTasks = preload("res://data/work_tasks.gd")
 const TouchScript = preload("res://scripts/ui/touch_controls.gd")
 const TEST_SAVE := "user://test_life_save.json"
 
@@ -106,6 +108,15 @@ func _init() -> void:
 	test_market_power()
 	test_town_paper()
 	test_piece5_save()
+	# Piece 4E tests.
+	test_furniture_place_move_rotate_sell()
+	test_furniture_effects()
+	test_nicer_home_visitor()
+	test_furniture_economy_prices()
+	test_work_tasks_pay()
+	test_work_raise_and_sack()
+	test_every_job_has_task()
+	test_piece4e_save()
 	print("Job types: %d" % JobCatalog.count())
 	print("Gig types: %d, gigs done in tests: %d" % [Gigs.KINDS.size(), _gig_total])
 	print("")
@@ -1897,6 +1908,230 @@ func test_piece5_save() -> void:
 		check(migrated.rival_snapshot().size() == 3, "an old save gets three rivals")
 		check(migrated.family_tree().size() >= 3, "an old save gets a family tree")
 		check(migrated.economy_snapshot()["rows"].size() == 14, "an old save gets tools and food")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+
+func _home_life() -> RefCounted:
+	var life := _new_life()
+	life.home_kind = "family"
+	life.money = 20000
+	return life
+
+func test_furniture_place_move_rotate_sell() -> void:
+	var life := _home_life()
+	check(Furniture.count() == 14, "the furniture list has 14 items")
+	var bought: Dictionary = life.buy_furniture("bed")
+	check(bool(bought["ok"]), "a bed can be bought")
+	check(life.home_storage.size() == 1, "a bought item waits in storage")
+	var price: int = int(bought["price"])
+	check(price > 0 and life.money == 20000 - price, "the bed costs money")
+	var placed: Dictionary = life.place_furniture(0, 0, 0)
+	check(bool(placed["ok"]), "the bed can be placed")
+	check(life.home_layout.size() == 1, "the bed is in the room")
+	var uid := int(placed["uid"])
+	check(not life.furniture_fits("bed", 1, 0, 0), "a bed cannot sit on another item")
+	var moved: Dictionary = life.move_furniture(uid, 3, 2)
+	check(bool(moved["ok"]), "the bed can be moved")
+	check(life.furniture_index(uid) >= 0 and int(life.home_layout[0]["x"]) == 3, "the new spot is saved in the room")
+	var turned: Dictionary = life.rotate_furniture(uid)
+	check(bool(turned["ok"]), "the bed can be rotated")
+	check(int(life.home_layout[0]["rot"]) == 1, "the rotation changes the footprint")
+	check(not life.home_layout_saved, "a change marks the room unsaved")
+	life.confirm_home_layout()
+	check(life.home_layout_saved, "the tick confirms and saves the room")
+	var sold: Dictionary = life.sell_furniture(uid)
+	check(bool(sold["ok"]), "the bed can be sold")
+	check(int(sold["refund"]) < price, "a sale returns less than the price")
+	check(life.money < 20000, "the player still lost money on the sale")
+	check(life.home_layout.is_empty(), "a sold item leaves the room")
+	print("Furniture: bed $%d, sold for $%d" % [price, int(sold["refund"])])
+
+func test_furniture_effects() -> void:
+	var bare := _home_life()
+	var fitted := _home_life()
+	for item_id in ["bed", "tv", "desk", "treadmill", "plant", "rug", "shower", "kitchen", "console"]:
+		fitted.buy_furniture(item_id)
+	# Place each item by searching for a free spot.
+	var placed_count := 0
+	while not fitted.home_storage.is_empty():
+		var stored: Dictionary = fitted.home_storage[0]
+		var found := false
+		for y in range(Furniture.GRID_H):
+			for x in range(Furniture.GRID_W):
+				if fitted.furniture_fits(str(stored["id"]), x, y, 0):
+					var result: Dictionary = fitted.place_furniture(0, x, y)
+					if bool(result["ok"]):
+						placed_count += 1
+						found = true
+						break
+			if found:
+				break
+		if not found:
+			break
+	check(placed_count >= 7, "most effects can fit in the room")
+	var effects: Dictionary = fitted.home_effects()
+	check(float(effects["sleep_energy"]) > 0.0, "the bed has a sleep effect")
+	check(float(effects["fun_daily"]) > 0.0, "the TV and console have a fun effect")
+	check(float(effects["smarts_study"]) > 0.0, "the desk has a study effect")
+	check(float(effects["fitness_home"]) > 0.0, "the treadmill has a fitness effect")
+	check(float(effects["happiness_daily"]) > 0.0, "the plant and rug have a happiness effect")
+	fitted.advance_day(_rng(2))
+	fitted.apply_minutes(420.0)
+	bare.advance_day(_rng(2))
+	bare.apply_minutes(420.0)
+	check(fitted.get_need("energy") > bare.get_need("energy"), "a better bed gives more energy after sleep")
+	var smarts_before: float = fitted.get_stat("smarts")
+	fitted.study_at_home()
+	check(fitted.get_stat("smarts") > smarts_before, "a desk helps study at home")
+	var fitness_before: float = fitted.get_stat("fitness")
+	fitted.exercise_at_home()
+	check(fitted.get_stat("fitness") > fitness_before, "a treadmill helps fitness at home")
+	var fun_before: float = fitted.get_need("fun")
+	fitted.rest_at_home()
+	check(fitted.get_need("fun") > fun_before, "the TV and console give fun at home")
+	var happy_before: float = fitted.get_stat("happiness")
+	fitted.advance_day(_rng(3))
+	check(fitted.get_stat("happiness") >= happy_before, "the plant and rug lift happiness")
+	print("Home: score %d, energy %.0f vs bare %.0f, effects %s" % [fitted.home_score(), fitted.get_need("energy"), bare.get_need("energy"), str(effects)])
+
+func test_nicer_home_visitor() -> void:
+	var bare := _home_life()
+	var nice := _home_life()
+	for item_id in ["bed", "sofa", "tv", "desk", "bookshelf", "plant", "lamp", "rug", "treadmill", "kitchen", "console"]:
+		nice.buy_furniture(item_id)
+	while not nice.home_storage.is_empty():
+		var placed_one := false
+		for y in range(Furniture.GRID_H):
+			for x in range(Furniture.GRID_W):
+				if nice.furniture_fits(str(nice.home_storage[0]["id"]), x, y, 0):
+					if bool(nice.place_furniture(0, x, y)["ok"]):
+						placed_one = true
+						break
+			if placed_one:
+				break
+		if not placed_one:
+			break
+	var cold: Dictionary = bare.host_guest("Mara")
+	var warm: Dictionary = nice.host_guest("Mara")
+	check(nice.home_score() > bare.home_score(), "more furniture makes a nicer home")
+	check(int(warm["score"]) > int(cold["score"]), "a nicer home gets a better visitor score")
+	check(str(warm["reaction"]) != str(cold["reaction"]), "a visitor reacts differently to a nicer home")
+	print("Guests: bare '%s', nice '%s'" % [cold["reaction"], warm["reaction"]])
+
+func test_furniture_economy_prices() -> void:
+	var life := _home_life()
+	var furniture_price: int = Economy.price_int(life.city, "furniture")
+	var bed_price: int = Furniture.buy_price(life.city, "bed")
+	check(furniture_price > 0, "the city has a furniture market")
+	check(bed_price == int(round(float(Economy.price(life.city, "furniture")) * 2.0)), "the bed price comes from the economy")
+	check(Furniture.buy_price(life.city, "tv") != Furniture.buy_price(life.city, "bed"), "item size sets the price")
+	check(life.furniture_price("bed") == bed_price, "the life model uses the same market price")
+	print("Furniture market: base $%d, bed $%d" % [furniture_price, bed_price])
+
+func _work_life(job_id: String = "cashier") -> RefCounted:
+	var life := _new_life()
+	life.age = 25
+	life.employed = true
+	life.career_id = job_id
+	life.job = str(JobCatalog.get_job(job_id).get("name", "Cashier"))
+	life.minutes = float(JobCatalog.get_job(job_id).get("start", 8)) * 60.0
+	life.shift_done = false
+	life.shift_day = life.day
+	life.shift_warnings = 0
+	return life
+
+func test_work_tasks_pay() -> void:
+	var life := _work_life()
+	var low := WorkTasks.play("cashier", 1.0 / 6.0, 1)
+	var mid := WorkTasks.play("cashier", 0.5, 1)
+	var high := WorkTasks.play("cashier", 1.0, 1)
+	check(int(low["score"]) < int(mid["score"]), "a low score is below a middle score")
+	check(int(mid["score"]) < int(high["score"]), "a middle score is below a high score")
+	var job: Dictionary = JobCatalog.get_job("cashier")
+	var low_pay: int = WorkTasks.pay_for(job, int(low["score"]))
+	var mid_pay: int = WorkTasks.pay_for(job, int(mid["score"]))
+	var high_pay: int = WorkTasks.pay_for(job, int(high["score"]))
+	check(low_pay < mid_pay and mid_pay < high_pay, "better work pays more")
+	var ok: Dictionary = life.finish_work_task(high)
+	check(bool(ok["ok"]), "a finished task pays the shift")
+	check(int(ok["pay"]) == high_pay, "the task pay matches the score")
+	check(int(ok["score"]) == int(high["score"]), "the score is reported")
+	check(life.money > 0, "the shift pay reaches the wallet")
+	var summary: Dictionary = life.advance_day(_rng(9))
+	check(int(summary.get("work_score", -1)) == int(high["score"]), "the daily summary shows the work score")
+	check(int(summary.get("work_pay", -1)) == int(ok["pay"]), "the daily summary shows the shift pay")
+	print("Work pay: low %d -> $%d, mid %d -> $%d, high %d -> $%d" % [int(low["score"]), low_pay, int(mid["score"]), mid_pay, int(high["score"]), high_pay])
+
+func test_work_raise_and_sack() -> void:
+	var life := _work_life()
+	var high := WorkTasks.play("cashier", 1.0, 2)
+	var result: Dictionary = life.finish_work_task(high)
+	check(bool(result.get("raise", false)), "a high score brings a raise")
+	check(int(life.career_raises) >= 1, "the raise is recorded")
+	var boss_after: int = life.boss_standing
+	check(boss_after > 50, "a high score raises boss standing")
+	# Three poor shifts cause the sack.
+	var poor := _work_life()
+	for i in range(3):
+		poor.shift_done = false
+		poor.shift_day = poor.day
+		poor.minutes = 8.0 * 60.0
+		poor.day += 1
+		var low := WorkTasks.play("cashier", 0.0, 10 + i)
+		var low_result: Dictionary = poor.finish_work_task(low)
+		if i < 2:
+			check(not bool(low_result.get("sacked", false)), "one poor shift is a warning, not the sack")
+	check(int(poor.shift_warnings) >= 3, "poor work gives three warnings")
+	check(poor.career_id == "" and not poor.employed, "three poor shifts lose the job")
+	print("Work standing: high raises %d, boss %d, poor warnings %d" % [life.career_raises, boss_after, poor.shift_warnings])
+
+func test_every_job_has_task() -> void:
+	check(JobCatalog.count() == 50, "the job catalog still has 50 jobs")
+	check(WorkTasks.all_jobs_mapped(JobCatalog.all()), "every job maps to a work task")
+	var counts := {}
+	for job in JobCatalog.all():
+		var task := WorkTasks.task_for_job(str(job["id"]))
+		check(WorkTasks.TASKS.has(task), "job %s has a known task" % str(job["id"]))
+		counts[task] = int(counts.get(task, 0)) + 1
+	check(counts.size() == 6, "all six tasks are used")
+	var samples := {"serve": "cashier", "sort": "shelf_stacker", "deal": "accountant", "route": "taxi_driver", "read": "bartender", "steps": "nurse"}
+	for task in WorkTasks.TASKS:
+		var sample_job: Dictionary = JobCatalog.get_job(str(samples[task]))
+		var high: int = WorkTasks.pay_for(sample_job, 60)
+		print("Task pay: %s (%s) high score 60 -> $%d" % [task, str(samples[task]), high])
+	print("Work tasks: %s" % str(counts))
+
+func test_piece4e_save() -> void:
+	var life := _home_life()
+	life.buy_furniture("bed")
+	life.place_furniture(0, 0, 0)
+	life.confirm_home_layout()
+	life.boss_standing = 73
+	life.career_raises = 2
+	life.last_work_score = 60
+	life.last_work_pay = 70
+	life.save_to(TEST_SAVE)
+	var loaded = LifeModel.load_from(TEST_SAVE)
+	check(loaded != null, "a version 8 save with home furniture loads")
+	if loaded != null:
+		check(loaded.home_layout.size() == 1, "the room layout survives the save")
+		check(str(loaded.home_layout[0]["id"]) == "bed", "the saved item is the bed")
+		check(loaded.home_layout_saved, "the confirmed room stays confirmed")
+		check(loaded.boss_standing == 73, "boss standing survives the save")
+		check(loaded.career_raises == 2, "raises survive the save")
+		check(loaded.last_work_score == 60, "the work score survives the save")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+	var data: Dictionary = life.to_dict()
+	data["version"] = 7
+	for key in ["home_layout", "home_storage", "home_next_uid", "home_layout_saved", "home_rest_bonus", "home_visits", "boss_standing", "career_raises", "work_scores", "last_work_score", "last_work_pay"]:
+		data.erase(key)
+	var file := FileAccess.open(TEST_SAVE, FileAccess.WRITE)
+	file.store_string(JSON.stringify(data))
+	file.close()
+	var migrated = LifeModel.load_from(TEST_SAVE)
+	check(migrated != null, "a version 7 save still loads with empty home fields")
+	if migrated != null:
+		check(migrated.home_layout.is_empty(), "an old save gets an empty room")
+		check(migrated.boss_standing == 50, "an old save gets the default boss standing")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
 
 func checksum(text: String) -> int:
