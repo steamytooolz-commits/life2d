@@ -4,6 +4,7 @@ extends Node2D
 ## Only a small pool is alive near the player, so the city stays smooth.
 
 const SwingDoor = preload("res://scripts/swing_door.gd")
+const Art = preload("res://scripts/art_library.gd")
 
 var city: Node2D = null
 var player: Node2D = null
@@ -138,19 +139,15 @@ func _spawn_prop(kind: String, point: Vector2) -> void:
 		box.size = size
 		shape.shape = box
 	body.add_child(shape)
-	var visual := Polygon2D.new()
-	if radius > 0.0:
-		var points := PackedVector2Array()
-		for i in range(10):
-			var a := TAU * float(i) / 10.0
-			points.append(Vector2(cos(a), sin(a)) * radius)
-		visual.polygon = points
-	else:
-		var half := size * 0.5
-		visual.polygon = PackedVector2Array([
-			Vector2(-half.x, -half.y), Vector2(half.x, -half.y),
-			Vector2(half.x, half.y), Vector2(-half.x, half.y)])
-	visual.color = color
+	var visual := Sprite2D.new()
+	var texture: Texture2D = Art.PROPS.get(kind, null)
+	if texture == null:
+		texture = Art.PROPS["ball"]
+		visual.self_modulate = Color(0.85, 0.88, 0.92)
+	visual.texture = texture
+	var tex_size := texture.get_size()
+	var wanted := 24.0 if kind in ["bin", "crate"] else 16.0
+	visual.scale = Vector2.ONE * (wanted / maxf(tex_size.x, tex_size.y))
 	body.add_child(visual)
 	body.set_meta("kind", kind)
 	add_child(body)

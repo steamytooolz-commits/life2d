@@ -3,6 +3,7 @@ extends Node2D
 ## runs of tiles, so the map does not make thousands of nodes.
 
 const City = preload("res://data/city.gd")
+const Art = preload("res://scripts/art_library.gd")
 
 const GRASS := Color("5f9e52")
 const GRASS_DARK := Color("568f4a")
@@ -69,6 +70,12 @@ var world_size := Vector2(City.WORLD_SIZE, City.WORLD_SIZE)
 var minimap_texture: ImageTexture
 var build_usec := 0
 var home_building: Dictionary = {}
+var focus_position := Vector2.ZERO
+var night_alpha := 0.0
+var _focus_tile := Vector2i(-999, -999)
+var _water_clock := 0.0
+var _water_frame := 0
+var _time := 0.0
 
 func _ready() -> void:
 	if buildings.is_empty():
@@ -91,6 +98,7 @@ func build(seed_value: int = 0) -> void:
 			home_building = building
 			break
 	_build_minimap()
+	focus_position = start_position()
 	queue_redraw()
 
 # ---------------------------------------------------------------- queries
@@ -212,6 +220,16 @@ func shake_at(world_pos: Vector2) -> void:
 			shaking[i] = 0.45
 
 func _process(delta: float) -> void:
+	_time += delta
+	_water_clock += delta
+	if _water_clock > 0.8:
+		_water_clock = 0.0
+		_water_frame = 1 - _water_frame
+		queue_redraw()
+	var tile := world_to_tile(focus_position)
+	if tile != _focus_tile:
+		_focus_tile = tile
+		queue_redraw()
 	if shaking.is_empty():
 		return
 	var keys := shaking.keys()
@@ -369,23 +387,41 @@ func _draw_puddles() -> void:
 		draw_circle(center, 11.0, Color(0.35, 0.55, 0.75, 0.45))
 		draw_circle(center + Vector2(-3, -2), 5.0, Color(0.65, 0.8, 0.95, 0.35))
 
-## One merged rectangle per run of equal tiles: a few thousand shapes, not 14,400.
+## Real tiles from the PNG atlas, only around the camera, so a 120x120 city
+## costs a few hundred draws and almost no extra memory.
 func _draw_ground() -> void:
-	for y in range(City.SIZE):
-		var x := 0
-		while x < City.SIZE:
+	var center := world_to_tile(focus_position)
+	var left := clampi(center.x - 14, 0, City.SIZE - 1)
+	var right := clampi(center.x + 14, 0, City.SIZE - 1)
+	var top := clampi(center.y - 9, 0, City.SIZE - 1)
+	var bottom := clampi(center.y + 9, 0, City.SIZE - 1)
+	for y in range(top, bottom + 1):
+		for x in range(left, right + 1):
 			var kind := tiles[y * City.SIZE + x]
-			var run := 1
-			while x + run < City.SIZE and tiles[y * City.SIZE + x + run] == kind:
-				run += 1
-			draw_rect(Rect2(x * City.TILE, y * City.TILE, run * City.TILE, City.TILE),
-					_tile_color(kind))
-			x += run
-	# A soft tint per district so the city reads as parts.
-	for district in districts:
-		var r: Array = district["rect"]
-		draw_rect(Rect2(int(r[0]) * City.TILE, int(r[1]) * City.TILE,
-				int(r[2]) * City.TILE, int(r[3]) * City.TILE), Color(0.1, 0.12, 0.2, 0.05))
+			var index := _tile_index(kind, x, y)
+			var region: Rect2 = Art.tile_region(index)
+			draw_texture_rect_region(Art.TILESET, Rect2(x * 32, y * 32, 32, 32), region)
+
+## The art for one map tile, with three grass and pavement variants.
+func _tile_index(kind: int, x: int, y: int) -> int:
+	var variant := (x * 7 + y * 13 + city_seed) % 3
+	match kind:
+		City.Tile.ROAD:
+			return Art.TILE["lane"] if (x + y) % 9 == 0 else Art.TILE["road"]
+		City.Tile.PAVE:
+			return Art.TILE["pave1"] + variant
+		City.Tile.WATER:
+			return Art.TILE["water1"] + _water_frame
+		City.Tile.BUILDING:
+			return Art.TILE["brick"]
+		City.Tile.SAND:
+			return Art.TILE["sand"]
+		City.Tile.BRIDGE:
+			return Art.TILE["dirt"]
+		City.Tile.PLAZA:
+			return Art.TILE["pave2"]
+		_:
+			return Art.TILE["grass1"] + variant
 
 func _draw_road_marks() -> void:
 	for value in roads:
@@ -410,31 +446,24 @@ func _draw_building(building: Dictionary) -> void:
 	var rect: Rect2i = building["rect"]
 	var px := Rect2(rect.position.x * City.TILE, rect.position.y * City.TILE,
 			rect.size.x * City.TILE, rect.size.y * City.TILE)
-	var wall: Color = KIND_COLORS.get(str(building["kind"]), Color("d8d8d8"))
 	draw_rect(Rect2(px.position + Vector2(6, 8), px.size), Color(0, 0, 0, 0.22))
-	draw_rect(px, wall)
-	draw_rect(Rect2(px.position, Vector2(px.size.x, 40)), wall.darkened(0.3))
-	draw_rect(Rect2(px.position + Vector2(0, 38), Vector2(px.size.x, 3)), wall.darkened(0.45))
-	# Windows.
-	var count := maxi(1, int(px.size.x / 70.0))
-	for i in range(count):
-		var wx := px.position.x + 26.0 + i * (px.size.x - 52.0) / maxf(1.0, float(count - 1))
-		draw_rect(Rect2(Vector2(wx, px.position.y + 56), Vector2(24, 24)), wall.darkened(0.14))
-		draw_rect(Rect2(Vector2(wx + 2, px.position.y + 58), Vector2(20, 20)), Color("9fd0f0"))
-	# Door.
-	var door: Vector2i = building["door"]
-	var dx := door.x * City.TILE + City.TILE / 2.0
-	var door_top := px.end.y - 42.0
-	draw_rect(Rect2(Vector2(dx - 16, door_top), Vector2(32, 42)), Color("5a3b22"))
-	draw_rect(Rect2(Vector2(dx - 13, door_top + 3), Vector2(26, 39)), Color("8a5a33"))
-	draw_circle(Vector2(dx + 8, door_top + 24), 2.5, Color("f0d58a"))
-	# Sign board with a readable name.
+	var style := Art.building_style(str(building["kind"]))
+	draw_texture_rect(Art.BUILDINGS[style], px, false)
+	# A swaying flag on some buildings.
+	if (int(rect.position.x) + int(rect.position.y)) % 3 == 0:
+		var sway := sin(_time * 2.4 + float(rect.position.x)) * 2.0
+		draw_texture_rect(Art.FLAG, Rect2(px.position + Vector2(12 + sway, 2), Vector2(16, 16)), false)
+	# The sign board carries the name in clear letters.
 	var font := ThemeDB.fallback_font
-	var board := Rect2(Vector2(px.position.x + px.size.x * 0.5 - 84, px.position.y + 7), Vector2(168, 26))
-	draw_rect(board, Color("2a2320"))
-	draw_rect(board.grow(-2), Color("4a3b32"))
-	draw_string(font, Vector2(board.position.x, board.position.y + 19), str(building["name"]),
-			HORIZONTAL_ALIGNMENT_CENTER, board.size.x, 16, Color("f6e7c8"))
+	var board := Rect2(Vector2(px.position.x + px.size.x * 0.5 - 56, px.position.y + 6), Vector2(112, 16))
+	draw_texture_rect(Art.SIGN_BOARD, board, false)
+	draw_string(font, Vector2(board.position.x, board.position.y + 13), str(building["name"]),
+			HORIZONTAL_ALIGNMENT_CENTER, board.size.x, 13, Color("2a2320"))
+	if night_alpha > 0.1:
+		var door: Vector2i = building["door"]
+		var glow := 0.22 * night_alpha
+		draw_texture_rect(Art.LAMP_GLOW, Rect2(door.x * 32 - 20, door.y * 32 - 30, 72, 72),
+			false, Color(1, 1, 1, glow))
 
 func _draw_props() -> void:
 	for i in range(props.size()):
@@ -444,41 +473,29 @@ func _draw_props() -> void:
 		var shake := Vector2.ZERO
 		if shaking.has(i):
 			shake = Vector2(sin(float(shaking[i]) * 55.0) * 3.0, 0.0)
-		match str(prop["kind"]):
-			"tree":
-				draw_rect(Rect2(pos + Vector2(13, 16), Vector2(6, 16)), FENCE)
-				draw_circle(pos + shake + Vector2(16, 18), 14.0, TREE_DARK)
-				draw_circle(pos + shake + Vector2(16, 13), 12.0, TREE)
-				draw_circle(pos + shake + Vector2(11, 15), 5.0, Color("5aa86a"))
-			"tall_tree":
-				draw_rect(Rect2(pos + Vector2(13, 18), Vector2(7, 20)), FENCE)
-				draw_circle(pos + shake + Vector2(16, 12), 20.0, TREE_DARK)
-				draw_circle(pos + shake + Vector2(16, 5), 15.0, TREE)
-				draw_circle(pos + shake + Vector2(10, 10), 7.0, Color("5aa86a"))
-			"fence":
-				draw_rect(Rect2(pos + Vector2(2, 18), Vector2(28, 4)), Color("8a6a44"))
-				draw_rect(Rect2(pos + Vector2(4, 12), Vector2(4, 14)), Color("6a4a2a"))
-				draw_rect(Rect2(pos + Vector2(24, 12), Vector2(4, 14)), Color("6a4a2a"))
-			"bush":
-				draw_circle(pos + Vector2(16, 22), 9.0, TREE_DARK)
-				draw_circle(pos + Vector2(16, 19), 7.0, TREE)
-			"bench":
-				draw_rect(Rect2(pos + Vector2(4, 14), Vector2(24, 6)), Color("8a5a33"))
-				draw_rect(Rect2(pos + Vector2(4, 20), Vector2(4, 10)), FENCE)
-				draw_rect(Rect2(pos + Vector2(24, 20), Vector2(4, 10)), FENCE)
-			"bin":
-				draw_rect(Rect2(pos + Vector2(11, 16), Vector2(10, 14)), Color("5a6068"))
-				draw_rect(Rect2(pos + Vector2(9, 14), Vector2(14, 4)), Color("3a4048"))
-			"lamp":
-				draw_rect(Rect2(pos + Vector2(14, 6), Vector2(4, 26)), LAMP)
-				draw_rect(Rect2(pos + Vector2(10, 4), Vector2(12, 6)), Color("f0e0a0"))
-			"busstop":
-				draw_rect(Rect2(pos + Vector2(6, 8), Vector2(4, 22)), METAL)
-				draw_rect(Rect2(pos + Vector2(6, 6), Vector2(22, 5)), Color("3a6a9a"))
-				draw_rect(Rect2(pos + Vector2(9, 14), Vector2(16, 10)), Color("9ac0e0"))
-			"parked_car":
-				draw_rect(Rect2(pos + Vector2(2, 6), Vector2(28, 18)), Color("8a3a3a"))
-				draw_rect(Rect2(pos + Vector2(7, 0), Vector2(18, 26)), Color("a04a4a"))
-				draw_rect(Rect2(pos + Vector2(9, 3), Vector2(14, 8)), Color("cfe3f0"))
-			_:
-				pass
+		var kind := str(prop["kind"])
+		if kind == "fence":
+			draw_texture_rect_region(Art.TILESET, Rect2(pos, Vector2(32, 32)), Art.tile_region(Art.TILE["fence"]))
+			continue
+		if kind == "busstop":
+			draw_rect(Rect2(pos + Vector2(6, 8), Vector2(4, 22)), METAL)
+			draw_rect(Rect2(pos + Vector2(6, 6), Vector2(22, 5)), Color("3a6a9a"))
+			draw_rect(Rect2(pos + Vector2(9, 14), Vector2(16, 10)), Color("9ac0e0"))
+			continue
+		if kind == "parked_car":
+			draw_texture_rect(Art.CARS[(i * 5) % Art.CARS.size()], Rect2(pos + Vector2(0, 2), Vector2(32, 20)), false)
+			continue
+		var texture: Texture2D = Art.PROPS.get(kind, null)
+		if texture == null:
+			continue
+	# A soft shadow under trees and street things.
+		if kind in ["tree", "tall_tree", "bench", "bin", "lamp", "bush"]:
+			draw_circle(pos + Vector2(16, 27), 9.0, Color(0, 0, 0, 0.18))
+		var size := texture.get_size()
+		var at := pos + Vector2(16 - size.x * 0.5, 32 - size.y)
+		if kind in ["tree", "tall_tree"]:
+			at.y += 4
+		draw_texture(texture, at + shake)
+		if kind == "lamp" and night_alpha > 0.05:
+			draw_texture_rect(Art.LAMP_GLOW, Rect2(pos + Vector2(-16, -24), Vector2(64, 64)),
+				false, Color(1, 1, 1, 0.55 * night_alpha))

@@ -6,12 +6,16 @@ signal settings_changed
 signal save_requested
 signal event_chosen(result: Dictionary)
 signal crime_committed(result: Dictionary)
+signal gig_accepted(request: Dictionary)
 
 const CityState = preload("res://scripts/city_state.gd")
+const Art = preload("res://scripts/art_library.gd")
 const Crime = preload("res://data/crime.gd")
+const JobCatalog = preload("res://data/job_catalog.gd")
+const Gigs = preload("res://data/gigs.gd")
 const Weather = preload("res://data/weather.gd")
 const LifeModel = preload("res://scripts/life_model.gd")
-const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Street", "Settings"]
+const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Settings"]
 
 var life: RefCounted
 var _root: Control
@@ -19,6 +23,9 @@ var _content: VBoxContainer
 var _tab := "Life"
 var _notice := ""
 var _tab_buttons := {}
+var _job_notice := ""
+var _job_notice_good := true
+var _gig_offer: Dictionary = {}
 
 func _ready() -> void:
 	layer = 25
@@ -57,12 +64,10 @@ func _build() -> void:
 	card.offset_right = 272
 	card.offset_top = -146
 	card.offset_bottom = 146
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color("1b2430")
-	style.border_color = Color("3d4b5c")
-	style.set_border_width_all(2)
-	style.set_corner_radius_all(12)
-	style.set_content_margin_all(8)
+	var style := StyleBoxTexture.new()
+	style.texture = Art.PANEL
+	style.set_texture_margin_all(8)
+	style.set_content_margin_all(10)
 	card.add_theme_stylebox_override("panel", style)
 	_root.add_child(card)
 
@@ -71,15 +76,21 @@ func _build() -> void:
 	card.add_child(row)
 
 	var tabs := VBoxContainer.new()
-	tabs.add_theme_constant_override("separation", 2)
+	tabs.add_theme_constant_override("separation", 1)
 	tabs.custom_minimum_size = Vector2(112, 0)
 	row.add_child(tabs)
 
 	for tab_name in TABS:
 		var button := Button.new()
 		button.text = tab_name
-		button.custom_minimum_size = Vector2(0, 23)
+		button.custom_minimum_size = Vector2(0, 21)
 		button.add_theme_font_size_override("font_size", 16)
+		var icon_name: String = str({"Life": "mood", "Stats": "health", "Money": "money", "Bag": "hunger",
+			"People": "home", "Calendar": "fun", "Tasks": "job", "Awards": "star",
+			"News": "map", "Street": "crime", "Jobs": "job", "Gigs": "phone",
+			"Settings": "phone"}.get(tab_name, "star"))
+		button.icon = Art.icon(str(icon_name))
+		button.expand_icon = true
 		_style(button, Color("2b333d"))
 		button.pressed.connect(func() -> void: _select(tab_name))
 		tabs.add_child(button)
@@ -139,6 +150,10 @@ func _select(tab_name: String) -> void:
 			_show_news()
 		"Street":
 			_show_street()
+		"Jobs":
+			_show_jobs()
+		"Gigs":
+			_show_gigs()
 		"Settings":
 			_show_settings()
 
@@ -331,6 +346,112 @@ func _go_straight() -> void:
 	_select("Street")
 	_label(_content, str(result.get("reason", "")), 16, Color("8ee0a0"))
 
+func _show_jobs() -> void:
+	if not _job_notice.is_empty():
+		_label(_content, _job_notice, 16, Color("8ee0a0") if _job_notice_good else Color("ff9a8a"))
+	if life.career_id != "":
+		var job: Dictionary = life.career_job()
+		panel_stub_heading("Current job")
+		_row(_content, "Job", life.job)
+		_row(_content, "Pay a shift", "$%d" % int(job.get("pay", 0)))
+		_row(_content, "Hours", JobCatalog.hours_label(job))
+		_row(_content, "Place", str(job.get("place", "")).capitalize())
+		_row(_content, "Shift now", life.shift_status())
+		_row(_content, "Warnings / strikes", "%d / %d" % [int(life.shift_warnings), int(life.shift_strikes)])
+		panel_stub_note("Go to your workplace at the shift start to work. Late means a warning.")
+		_button(_content, "Quit this job", _do_quit_career, Color("6b3535"))
+		return
+	panel_stub_heading("Week %d job list" % (life.current_week() + 1))
+	panel_stub_note("The list changes every week. A short interview is part of applying.")
+	for job in life.weekly_jobs():
+		var job_id := str(job["id"])
+		var gate: String = life.job_gate_reason(job_id)
+		var line := "%s - $%d - %s - %s" % [str(job["name"]), int(job["pay"]),
+			JobCatalog.hours_label(job), str(job["skill"]).capitalize()]
+		_row(_content, line, "%d" % int(job["need"]))
+		if gate == "":
+			_button(_content, "Apply: %s" % str(job["name"]), func() -> void: _do_interview(job_id), Color("2f6d4a"))
+		else:
+			_label(_content, "  " + gate, 16, Color("8d99a8"))
+
+func panel_stub_heading(text: String) -> void:
+	_label(_content, text, 17, Color("f6e7c8"))
+
+func panel_stub_note(text: String) -> void:
+	_label(_content, text, 16, Color("9aa3b0"))
+
+func _do_interview(job_id: String) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var result: Dictionary = life.interview_for_job(job_id, rng)
+	_job_notice_good = bool(result.get("ok", false))
+	if result.has("chance"):
+		_job_notice = "%s  Chance %d%%, roll %d." % [str(result["reason"]), int(result["chance"]), int(result["roll"])]
+	else:
+		_job_notice = str(result.get("reason", ""))
+	settings_changed.emit()
+	_select("Jobs")
+
+func _do_quit_career() -> void:
+	life.quit_career()
+	_job_notice = "You quit your job."
+	_job_notice_good = true
+	settings_changed.emit()
+	_select("Jobs")
+
+func _show_gigs() -> void:
+	_row(_content, "Your rating", "%.1f / 5.0" % float(life.gig_rating))
+	_row(_content, "Gigs done", "%d" % int(life.gig_done))
+	for kind in Gigs.KINDS:
+		_row(_content, "%s gigs" % str(kind["name"]), "%d" % int(life.gig_kind_counts.get(str(kind["id"]), 0)))
+	if not life.gig_active.is_empty():
+		var active: Dictionary = life.gig_active
+		panel_stub_heading("Active: %s" % str(active.get("name", "Gig")))
+		_row(_content, "Distance", "%.1f km" % float(active.get("distance", 1.0)))
+		panel_stub_note("Go to the pin on the city map. Your rating drops if you are late.")
+		_button(_content, "Cancel this gig", func() -> void: _do_cancel_gig(), Color("6b3535"))
+		return
+	if not _gig_offer.is_empty():
+		var offer: Dictionary = _gig_offer
+		panel_stub_heading("New %s request" % str(offer.get("name", "gig")))
+		_row(_content, "Distance", "%.1f km" % float(offer.get("distance", 1.0)))
+		_row(_content, "Pay now", "$%d" % Gigs.earnings(str(offer["kind"]), float(offer["distance"]),
+			life.hour(), life.weather, life.gig_rating, 0))
+		panel_stub_note("The pay moves with the hour, the weather and your rating. A tip is a real roll.")
+		_button(_content, "Accept this gig", _do_accept_gig, Color("2f6d4a"))
+		_button(_content, "Ask for another", func() -> void: _request_gig(str(offer["kind"])), Color("2b333d"))
+		return
+	panel_stub_heading("Gig apps")
+	panel_stub_note("A request comes in. Accept it, then go to the pin on the map.")
+	for kind in Gigs.KINDS:
+		var kind_id := str(kind["id"])
+		_button(_content, "%s app - %s" % [str(kind["name"]), str(kind["short"])],
+			func() -> void: _request_gig(kind_id), Color("33506b"))
+
+func _request_gig(kind: String) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	_gig_offer = Gigs.request(kind, rng, life.gig_rating)
+	_gig_offer["tip"] = life.gig_tip_roll(rng)
+	_select("Gigs")
+
+func _do_accept_gig() -> void:
+	if _gig_offer.is_empty():
+		return
+	var result: Dictionary = life.accept_gig(_gig_offer)
+	if bool(result.get("ok", false)):
+		var request := _gig_offer
+		_gig_offer = {}
+		gig_accepted.emit(request)
+		close()
+	else:
+		_label(_content, str(result.get("reason", "")), 16, Color("ff9a8a"))
+
+func _do_cancel_gig() -> void:
+	life.cancel_gig()
+	settings_changed.emit()
+	_select("Gigs")
+
 func _show_news() -> void:
 	var city: Dictionary = life.city
 	_row(_content, "Public mood", "%d" % int(round(float(city.get("public_mood", 50.0)))))
@@ -401,14 +522,16 @@ func _button(parent: Node, text: String, pressed: Callable, color: Color) -> voi
 	parent.add_child(node)
 
 func _style(button: Button, color: Color) -> void:
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = color
-	normal.set_corner_radius_all(6)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover: StyleBoxFlat = normal.duplicate()
-	hover.bg_color = color.lightened(0.14)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("normal", _button_box(color, Art.BUTTON_NORMAL))
+	button.add_theme_stylebox_override("hover", _button_box(color.lightened(0.12), Art.BUTTON_HOVER))
+	button.add_theme_stylebox_override("pressed", _button_box(color.lightened(0.12), Art.BUTTON_PRESSED))
 	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	button.add_theme_color_override("font_color", Color("f4f6f9"))
+
+func _button_box(color: Color, texture: Texture2D) -> StyleBoxTexture:
+	var style := StyleBoxTexture.new()
+	style.texture = texture
+	style.set_texture_margin_all(5)
+	style.set_content_margin_all(4)
+	style.modulate_color = color.lightened(0.55)
+	return style

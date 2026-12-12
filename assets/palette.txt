@@ -1,0 +1,25 @@
+# Life 2D palette: 24 warm colours. Index, hex, name.
+00 #1d1a26 ink
+01 #332c3d dark
+02 #4a3428 brown_dark
+03 #6b4a36 brown
+04 #8a6647 wood
+05 #b08a5f tan
+06 #f2e4c4 cream
+07 #f2d3ac skin_light
+08 #d9a878 skin
+09 #a87652 skin_dark
+10 #3a2c28 hair_dark
+11 #6b4a32 hair_brown
+12 #b8b4ac hair_grey
+13 #4f7a45 grass_dark
+14 #6f9e55 grass
+15 #97bd68 grass_light
+16 #2f6584 water_dark
+17 #4d95b8 water
+18 #8cc9dd water_light
+19 #7d7c74 stone_dark
+20 #a8a69a stone
+21 #d9a44c gold
+22 #c85448 red
+23 #4e6fa8 blue

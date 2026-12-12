@@ -24,7 +24,36 @@ func _init(door_panel: CanvasLayer, life_model: RefCounted, changed: Callable) -
 
 func open(building: Dictionary) -> void:
 	_notice = ""
+	if life.can_work_shift_at(str(building.get("kind", ""))):
+		_shift_card(building)
+		return
 	_show(building)
+
+func _shift_card(building: Dictionary) -> void:
+	_current = building
+	var job: Dictionary = life.career_job()
+	var body: VBoxContainer = panel.begin("Shift", 250)
+	panel.heading(body, life.job)
+	panel.row(body, "Shift", life.shift_status())
+	panel.row(body, "Warnings", "%d" % int(life.shift_warnings))
+	panel.row(body, "Strikes", "%d of 3" % int(life.shift_strikes))
+	panel.row(body, "Place", str(building.get("name", "")))
+	panel.note(body, "Be here at the shift start. Late means a warning. Missing a shift is a strike.")
+	panel.divider(body)
+	panel.button(body, "Work the shift now", _do_shift, true, Color("2f6d4a"))
+	panel.button(body, "Look around first", func() -> void: _show(building), false, Color("2b333d"))
+
+func _do_shift() -> void:
+	var result: Dictionary = life.work_shift_at(str(_current.get("kind", "")), _rng)
+	on_change.call()
+	var body: VBoxContainer = panel.begin("Shift done", 250)
+	panel.heading(body, "You worked as a %s" % life.career_job().get("name", life.job))
+	panel.note(body, str(result.get("reason", "")))
+	if bool(result.get("ok", false)):
+		panel.row(body, "Pay", "+$%d" % int(result.get("pay", 0)))
+		panel.row(body, "Late", "Yes - warning" if bool(result.get("late", false)) else "No")
+		panel.row(body, "Warnings / strikes", "%d / %d" % [int(life.shift_warnings), int(life.shift_strikes)])
+	panel.button(body, "Close", _close_current, true, Color("2f6d4a"))
 
 ## The card after a night of sleep.
 func show_summary(summary: Dictionary) -> void:

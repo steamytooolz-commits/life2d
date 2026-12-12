@@ -11,6 +11,9 @@ const CityState = preload("res://scripts/city_state.gd")
 const LifeScenarios = preload("res://data/life_scenarios.gd")
 const Weather = preload("res://data/weather.gd")
 const Crime = preload("res://data/crime.gd")
+const JobCatalog = preload("res://data/job_catalog.gd")
+const Gigs = preload("res://data/gigs.gd")
+const Art = preload("res://scripts/art_library.gd")
 const TEST_SAVE := "user://test_life_save.json"
 
 var _passed := 0
@@ -68,9 +71,24 @@ func _init() -> void:
 	test_weather_system()
 	test_weather_movement()
 	test_piece4b_save()
+	# Piece 4C tests.
+	test_job_catalog()
+	test_job_list_changes()
+	test_job_gates()
+	test_interview_pass_and_fail()
+	test_shift_late_and_missed()
+	test_every_job_raises_its_skill()
+	test_gig_ride()
+	test_gig_pay_moves()
+	test_piece4c_save()
+	test_art_assets()
+	print("Job types: %d" % JobCatalog.count())
+	print("Gig types: %d, gigs done in tests: %d" % [Gigs.KINDS.size(), _gig_total])
 	print("")
 	print("Tests: %d passed, %d failed" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)
+
+var _gig_total := 0
 
 func check(condition: bool, test_name: String) -> void:
 	if condition:
@@ -1027,7 +1045,7 @@ func test_piece4b_save() -> void:
 	check(loaded != null, "the crime and injury state loads")
 	if loaded == null:
 		return
-	check(loaded.loaded_version == 5, "the new save is version 5")
+	check(loaded.loaded_version == 6, "the new save is version 6")
 	check(loaded.injuries == life.injuries, "injuries survive the save")
 	check(loaded.illness == life.illness, "the illness survives the save")
 	check(is_equal_approx(loaded.wetness, life.wetness), "wetness survives the save")
@@ -1051,7 +1069,7 @@ func test_population_save() -> void:
 	check(loaded != null, "a save with 200 people loads")
 	if loaded == null:
 		return
-	check(loaded.loaded_version == 5, "the save version is 5")
+	check(loaded.loaded_version == 6, "the save version is 6")
 	check(int(loaded.population_data.get("people", []).size()) == 200, "all 200 people survive the save")
 	var restored = PopulationScript.new()
 	restored.setup(loaded.seed)
@@ -1109,3 +1127,296 @@ func test_five_lives() -> void:
 	var pool: Array = LifeScenarios.all()
 	print("Events: %d in the pool, %d unique over the five lives" % [pool.size(), event_ids.size()])
 	check(event_ids.size() >= 40, "five seeded lives see many different events")
+
+# ---------------------------------------------------------------- piece 4C
+
+func _prepared_life() -> RefCounted:
+	var life := _new_life()
+	life.age = 30
+	life.has_degree = true
+	life.grade = "A"
+	life.set_stat("smarts", 100.0)
+	life.set_stat("looks", 100.0)
+	life.set_stat("fitness", 100.0)
+	for key in LifeModel.SKILL_KEYS:
+		life.add_skill(str(key), 100.0)
+	return life
+
+func _list_a_job(life: RefCounted, job_id: String) -> void:
+	var job: Dictionary = JobCatalog.get_job(job_id)
+	life.job_listings.clear()
+	life.job_listings.append(JobCatalog.listing_for(job, life.seed, life.current_week()))
+	life.job_week = life.current_week()
+
+func test_job_catalog() -> void:
+	var jobs: Array = JobCatalog.all()
+	check(jobs.size() >= 40, "there are at least 40 job types")
+	var ids := {}
+	var names := {}
+	var allowed_hours := ["Morning", "Evening", "Night", "Weekend"]
+	var allowed_skills := ["smarts", "looks", "fitness", "charm", "cooking", "driving"]
+	for job in jobs:
+		ids[str(job["id"])] = true
+		names[str(job["name"])] = true
+		check(allowed_hours.has(str(job["hours"])), "job has a real shift time: " + str(job["id"]))
+		check(allowed_skills.has(str(job["skill"])), "job names a real skill: " + str(job["id"]))
+		check(str(job["place"]) != "", "job has a place: " + str(job["id"]))
+		check(int(job["pay"]) > 0, "job pays money: " + str(job["id"]))
+	check(ids.size() == jobs.size(), "every job id is different")
+	check(names.size() == jobs.size(), "every job name is different")
+	var reachable := {}
+	for week in range(50):
+		for job_id in JobCatalog.weekly_ids(1, week):
+			reachable[str(job_id)] = true
+	check(reachable.size() == jobs.size(), "every job comes up in a weekly list")
+
+func test_job_list_changes() -> void:
+	var life := _prepared_life()
+	life.day = 1
+	life.refresh_job_list(true)
+	var first: Array = []
+	for job in life.weekly_jobs():
+		first.append(str(job["id"]))
+	check(first.size() == 12, "the weekly list has 12 jobs")
+	var week_before: int = life.job_week
+	life.day = 8
+	check(life.refresh_job_list(), "the list refreshes in a new week")
+	var second: Array = []
+	for job in life.weekly_jobs():
+		second.append(str(job["id"]))
+	check(first != second, "the job list changes each week")
+	check(life.job_week != week_before, "the job week moves on")
+
+func test_job_gates() -> void:
+	var life := _prepared_life()
+	life.has_degree = false
+	var nurse: Dictionary = JobCatalog.get_job("nurse")
+	check(str(life.job_gate_reason("nurse")).contains("degree"), "a college job needs a degree")
+	life.has_degree = true
+	life.set_stat("smarts", 10.0)
+	check(str(life.job_gate_reason("nurse")).contains("Smarts"), "a job is gated by skill")
+	life.set_stat("smarts", 100.0)
+	check(life.job_gate_reason("nurse") == "", "a fitting player passes the job gate")
+	check(life.job_gate_reason("lawyer") == "", "a lawyer gate opens with a degree")
+	check(life.job_gate_reason("politician") == "", "politician gate opens for a charming graduate")
+	life.convictions = 1
+	check(str(life.job_gate_reason("nurse")).contains("record"), "a record blocks a trusted job")
+	check(int(nurse["need"]) > 0, "the gate uses a real need number")
+
+func test_interview_pass_and_fail() -> void:
+	var job: Dictionary = JobCatalog.get_job("cashier")
+	var passed := false
+	var failed := false
+	for seed_value in range(1, 40):
+		var life := _prepared_life()
+		life.skills["charm"] = 100.0
+		_list_a_job(life, "cashier")
+		var result: Dictionary = life.interview_for_job("cashier", _rng(seed_value))
+		check(result.has("chance") and result.has("roll"), "the interview shows a chance and a roll")
+		if bool(result["passed"]):
+			passed = true
+			check(life.employed, "a passed interview hires the player")
+			check(life.career_id == "cashier", "the career job is recorded")
+			check(life.job == "Cashier", "the job name is set")
+			break
+	for seed_value in range(1, 40):
+		var life2 := _prepared_life()
+		life2.set_stat("looks", 0.0)
+		life2.skills["charm"] = float(job["need"])
+		_list_a_job(life2, "cashier")
+		var result2: Dictionary = life2.interview_for_job("cashier", _rng(seed_value))
+		if not bool(result2["passed"]):
+			failed = true
+			check(not life2.employed, "a failed interview does not hire the player")
+			break
+	check(passed, "an interview can pass")
+	check(failed, "an interview can fail")
+
+func test_shift_late_and_missed() -> void:
+	var life := _prepared_life()
+	life.employed = true
+	life.career_id = "cashier"
+	life.job = "Cashier"
+	var job: Dictionary = life.career_job()
+	check(not job.is_empty(), "the test has a shift job")
+	if job.is_empty():
+		return
+	life.skills["charm"] = 50.0
+	life.minutes = (float(job["start"]) + 2.0) * 60.0
+	life.shift_done = false
+	life.shift_day = life.day
+	var result: Dictionary = life.work_shift_at(str(job["place"]), _rng(3))
+	check(bool(result.get("ok", false)), "a shift can be worked")
+	check(bool(result.get("late", false)), "a late shift is marked late")
+	check(int(life.shift_warnings) >= 1, "a late shift gives a warning")
+	check(int(result.get("pay", 0)) > 0, "a worked shift pays money")
+	check(life.get_skill("charm") > 50.0, "a shift raises its skill")
+	# Miss the next shift, then two more.
+	life.shift_done = false
+	life.advance_day(_rng(4))
+	check(int(life.shift_strikes) == 1, "a missed shift is a strike")
+	life.shift_done = false
+	life.advance_day(_rng(5))
+	life.shift_done = false
+	life.advance_day(_rng(6))
+	check(int(life.shift_strikes) >= 3, "three missed shifts are three strikes")
+	check(life.career_id == "", "three strikes lose the job")
+	check(not life.employed, "a fired player is not employed")
+
+func test_every_job_raises_its_skill() -> void:
+	var checked := 0
+	var life := _prepared_life()
+	for job in JobCatalog.all():
+		var job_id := str(job["id"])
+		life.career_id = job_id
+		life.employed = true
+		life.job = str(job["name"])
+		life.day = 6 if JobCatalog.is_weekend_job(job) else 1
+		life.minutes = float(job["start"]) * 60.0
+		life.shift_done = false
+		life.shift_day = life.day
+		var key := str(job["skill"])
+		var before: float = life.skill_value(key)
+		if before > 80.0:
+			if key in ["smarts", "looks"]:
+				life.set_stat(key, 20.0)
+			else:
+				life.skills[key] = 20.0
+			before = 20.0
+		var result: Dictionary = life.work_shift_at(str(job["place"]), _rng(checksum(job_id)))
+		check(bool(result.get("ok", false)), "the shift runs for " + job_id)
+		check(life.skill_value(key) > before, "the job raises its skill: " + job_id)
+		checked += 1
+	check(checked == JobCatalog.count(), "every job type was checked")
+
+func test_gig_ride() -> void:
+	var rng := _rng(77)
+	var life := _prepared_life()
+	life.gig_rating = 4.0
+	var request: Dictionary = Gigs.request("ride", rng, life.gig_rating)
+	check(not request.is_empty(), "the ride app makes a request")
+	check(float(request["distance"]) > 0.0, "a request has a real distance")
+	var accepted: Dictionary = life.accept_gig(request)
+	check(bool(accepted["ok"]), "a gig can be accepted")
+	var money_before: int = life.money
+	var result: Dictionary = life.finish_gig(rng, 0.0, false)
+	check(bool(result.get("ok", false)), "a gig can be finished")
+	check(life.money > money_before, "a gig pays money")
+	check(int(result["pay"]) > 0, "the gig pay is positive")
+	check(float(result["rating"]) > 4.0, "a good gig raises the rating")
+	check(int(life.gig_done) == 1, "the gig count moves")
+	check(int(life.gig_kind_counts["ride"]) == 1, "the ride count moves")
+	_gig_total += 1
+	# A late gig drops the rating and the pay.
+	life.gig_rating = 4.5
+	var late_request: Dictionary = Gigs.request("food", rng, life.gig_rating)
+	life.accept_gig(late_request)
+	var late: Dictionary = life.finish_gig(rng, 999.0, false)
+	check(bool(late["late"]), "a late gig is late")
+	check(float(late["rating"]) < 4.5, "a late gig drops the rating")
+	_gig_total += 1
+
+func test_gig_pay_moves() -> void:
+	var morning := Gigs.earnings("ride", 2.0, 8, "sun", 4.0, 0)
+	var night := Gigs.earnings("ride", 2.0, 23, "sun", 4.0, 0)
+	var storm := Gigs.earnings("ride", 2.0, 8, "storm", 4.0, 0)
+	var good_rating := Gigs.earnings("ride", 2.0, 8, "sun", 5.0, 0)
+	var poor_rating := Gigs.earnings("ride", 2.0, 8, "sun", 2.0, 0)
+	check(night > morning, "gig pay is higher at night")
+	check(storm > morning, "gig pay is higher in a storm")
+	check(good_rating > poor_rating, "gig pay follows the rating")
+	check(Gigs.rating_after(4.5, true, false) < 4.5, "a late gig lowers the rating")
+	check(Gigs.rating_after(4.5, false, true) < Gigs.rating_after(4.5, true, false), "a crash costs more rating")
+
+func test_piece4c_save() -> void:
+	var life := _prepared_life()
+	_list_a_job(life, "cashier")
+	life.interview_for_job("cashier", _rng(9))
+	life.gig_rating = 4.3
+	life.gig_done = 4
+	life.shift_warnings = 1
+	life.shift_strikes = 2
+	life.refresh_job_list(true)
+	check(life.save_to(TEST_SAVE), "the job and gig state saves")
+	var loaded := LifeModel.load_from(TEST_SAVE)
+	check(loaded != null, "the job and gig state loads")
+	if loaded == null:
+		return
+	check(loaded.loaded_version == 6, "the new save is version 6")
+	check(loaded.career_id == life.career_id, "the career job survives the save")
+	check(loaded.job_week == life.job_week, "the job week survives the save")
+	check(loaded.job_listings == life.job_listings, "the weekly job list survives the save")
+	check(int(loaded.shift_strikes) == 2, "the strikes survive the save")
+	check(loaded.gig_done == 4, "the gig count survives the save")
+	check(is_equal_approx(loaded.gig_rating, 4.3), "the gig rating survives the save")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+	# A version 5 save keeps its old job and gains the new fields.
+	var old_life := _new_life()
+	old_life.employed = true
+	old_life.job = "Cook"
+	old_life.salary = 120
+	old_life.money = 900
+	var old_data: Dictionary = old_life.to_dict()
+	old_data["version"] = 5
+	for key in ["career_id", "shift_day", "shift_done", "job_listings", "job_week", "gig_rating", "gig_done", "gig_kind_counts"]:
+		old_data.erase(key)
+	var file := FileAccess.open(TEST_SAVE, FileAccess.WRITE)
+	file.store_string(JSON.stringify(old_data))
+	file.close()
+	var migrated := LifeModel.load_from(TEST_SAVE)
+	check(migrated != null, "a version 5 save loads")
+	if migrated != null:
+		check(migrated.career_id == "cook", "the old job moves to the new career system")
+		check(migrated.money == 900, "the old money survives the migration")
+		check(migrated.job_listings.size() == 12, "the migrated save gets a weekly job list")
+		check(is_equal_approx(migrated.gig_rating, 5.0), "the migrated save gets a gig rating")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+
+func test_art_assets() -> void:
+	var pngs: Array[String] = []
+	_collect_pngs("res://assets", pngs)
+	check(pngs.size() >= 90, "the asset folder has the full art set")
+	var bad := 0
+	for path in pngs:
+		var texture: Texture2D = load(path)
+		if texture == null:
+			bad += 1
+	check(bad == 0, "every art PNG loads")
+	check(pngs.has("res://assets/tileset.png"), "the tileset exists")
+	check(pngs.has("res://assets/palette.txt") == false, "palette is not counted as a PNG")
+	var palette := FileAccess.open("res://assets/palette.txt", FileAccess.READ)
+	check(palette != null, "the palette file exists")
+	if palette != null:
+		var lines := 0
+		while not palette.eof_reached():
+			var line := palette.get_line().strip_edges()
+			if not line.is_empty() and not line.begins_with("#"):
+				lines += 1
+		check(lines == 24, "the palette has 24 colours")
+	# Walk frames: four different frames in each of four directions.
+	for i in range(Art.PEOPLE.size()):
+		var sheet: Image = Art.PEOPLE[i].get_image()
+		check(sheet.get_width() == 64 and sheet.get_height() == 120, "person sheet has the 4x5 frame grid")
+	var img: Image = Art.PEOPLE[0].get_image()
+	for direction in range(4):
+		var seen := {}
+		for frame in range(4):
+			var part := img.get_region(Rect2i(frame * 16, direction * 24, 16, 24))
+			seen[hash(part.get_data())] = true
+		check(seen.size() >= 3, "walk frames differ in direction %d" % direction)
+
+func _collect_pngs(path: String, out: Array[String]) -> void:
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return
+	for file in dir.get_files():
+		if file.ends_with(".png"):
+			out.append(path + "/" + file)
+	for folder in dir.get_directories():
+		_collect_pngs(path + "/" + folder, out)
+
+func checksum(text: String) -> int:
+	var value := 0
+	for i in range(text.length()):
+		value = (value * 31 + text.unicode_at(i)) % 9973
+	return value

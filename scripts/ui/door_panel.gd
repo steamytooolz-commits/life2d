@@ -3,6 +3,7 @@ extends CanvasLayer
 
 signal closed
 
+const Art = preload("res://scripts/art_library.gd")
 const SHEET_BG := Color("1b2430")
 const TEXT_COLOR := Color("e8edf3")
 const MUTED_COLOR := Color("9aa3b0")
@@ -47,12 +48,11 @@ func _build() -> void:
 	_sheet.offset_right = WIDTH * 0.5
 	_sheet.offset_top = -DEFAULT_HEIGHT * 0.5
 	_sheet.offset_bottom = DEFAULT_HEIGHT * 0.5
-	var style := StyleBoxFlat.new()
-	style.bg_color = SHEET_BG
-	style.border_color = Color("3d4b5c")
-	style.set_border_width_all(2)
-	style.set_corner_radius_all(12)
-	style.set_content_margin_all(10)
+	var style := StyleBoxTexture.new()
+	style.texture = Art.PANEL
+	style.set_texture_margin_all(8)
+	style.set_content_margin_all(12)
+	style.modulate_color = Color(1.05, 1.02, 0.98)
 	_sheet.add_theme_stylebox_override("panel", style)
 	_root.add_child(_sheet)
 
@@ -72,9 +72,9 @@ func _build() -> void:
 	close_button.text = "Close"
 	close_button.custom_minimum_size = Vector2(66, 30)
 	close_button.add_theme_font_size_override("font_size", 16)
-	close_button.add_theme_stylebox_override("normal", _box(Color("2b333d")))
-	close_button.add_theme_stylebox_override("hover", _box(Color("3a4552")))
-	close_button.add_theme_stylebox_override("pressed", _box(Color("3a4552")))
+	close_button.add_theme_stylebox_override("normal", _box(Color("2b333d"), Art.BUTTON_NORMAL))
+	close_button.add_theme_stylebox_override("hover", _box(Color("3a4552"), Art.BUTTON_HOVER))
+	close_button.add_theme_stylebox_override("pressed", _box(Color("3a4552"), Art.BUTTON_PRESSED))
 	close_button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	close_button.add_theme_color_override("font_color", TEXT_COLOR)
 	close_button.pressed.connect(close)
@@ -182,10 +182,10 @@ func button(parent: Node, text: String, pressed: Callable,
 	node.custom_minimum_size = Vector2(0, 36)
 	node.add_theme_font_size_override("font_size", 16)
 	node.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	node.add_theme_stylebox_override("normal", _box(color))
-	node.add_theme_stylebox_override("hover", _box(color.lightened(0.12)))
-	node.add_theme_stylebox_override("pressed", _box(color.lightened(0.12)))
-	node.add_theme_stylebox_override("disabled", _box(Color("252b33")))
+	node.add_theme_stylebox_override("normal", _box(color, Art.BUTTON_NORMAL))
+	node.add_theme_stylebox_override("hover", _box(color.lightened(0.12), Art.BUTTON_HOVER))
+	node.add_theme_stylebox_override("pressed", _box(color.lightened(0.12), Art.BUTTON_PRESSED))
+	node.add_theme_stylebox_override("disabled", _box(Color("252b33"), Art.BUTTON_NORMAL))
 	node.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	node.add_theme_color_override("font_color", TEXT_COLOR)
 	node.add_theme_color_override("font_disabled_color", Color("727a85"))
@@ -196,11 +196,12 @@ func button(parent: Node, text: String, pressed: Callable,
 	parent.add_child(node)
 	return node
 
-func _box(color: Color) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = color
-	style.set_corner_radius_all(6)
+func _box(color: Color, texture: Texture2D) -> StyleBoxTexture:
+	var style := StyleBoxTexture.new()
+	style.texture = texture
+	style.set_texture_margin_all(5)
 	style.set_content_margin_all(6)
+	style.modulate_color = color.lightened(0.55)
 	return style
 
 func _clear_body() -> void:

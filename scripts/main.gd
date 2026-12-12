@@ -18,6 +18,7 @@ const AmbienceScript = preload("res://scripts/ambience.gd")
 const WeatherScript = preload("res://scripts/ui/weather_fx.gd")
 const PhysicsWorldScript = preload("res://scripts/physics_world.gd")
 const PoliceScript = preload("res://scripts/police.gd")
+const GigPinScript = preload("res://scripts/gig_pin.gd")
 const JusticeScript = preload("res://scripts/ui/justice_screens.gd")
 const Crime = preload("res://data/crime.gd")
 const WeatherData = preload("res://data/weather.gd")
@@ -55,6 +56,9 @@ var officers: Array = []
 var _chase_shake := 0.0
 var _wet_run_time := 0.0
 var _last_storm_day := -1
+var gig_pin: Node2D = null
+var _gig_started_ms := 0
+var _gig_crashed := false
 var _crime_timer := 0.0
 var _rng := RandomNumberGenerator.new()
 
@@ -161,6 +165,7 @@ func _ready() -> void:
 	phone.settings_changed.connect(_refresh)
 	phone.event_chosen.connect(_on_event_chosen)
 	phone.crime_committed.connect(_on_crime_committed)
+	phone.gig_accepted.connect(_on_gig_accepted)
 
 	death_screen = DeathScreenScript.new()
 	death_screen.name = "DeathScreen"
@@ -199,12 +204,23 @@ func _process(delta: float) -> void:
 		if _district_timer > 1.0:
 			_district_timer = 0.0
 			_check_district()
+	city.focus_position = player.position
+	var hour_float: float = float(GameState.life.hour()) + GameState.life.minutes / 60.0
+	if hour_float >= 21.0 or hour_float < 5.0:
+		city.night_alpha = 1.0
+	elif hour_float >= 19.0:
+		city.night_alpha = (hour_float - 19.0) / 2.0
+	elif hour_float < 7.0:
+		city.night_alpha = (7.0 - hour_float) / 2.0
+	else:
+		city.night_alpha = 0.0
 	player.input_vector = controls.get_vector()
 	player.wet_weather = bool(WeatherData.is_wet(str(GameState.life.weather)))
 	player.running = hud.is_running() and GameState.life.can_run()
 	hud.set_stamina(GameState.life.get_need("energy"), hud.is_running())
 	_update_prompt()
 	_update_chase(delta)
+	_update_gig()
 	_update_risk(delta)
 	_crime_timer += delta
 	if _crime_timer > 0.5:
@@ -306,6 +322,8 @@ func _on_crime_committed(result: Dictionary) -> void:
 
 func _on_landed(high_place: bool) -> void:
 	_chase_shake = 0.45 if high_place else 0.22
+	if not GameState.life.gig_active.is_empty():
+		_gig_crashed = true
 	if not high_place:
 		return
 	var result: Dictionary = GameState.life.fall(true, _rng)
@@ -313,6 +331,47 @@ func _on_landed(high_place: bool) -> void:
 	_refresh()
 	get_tree().paused = true
 	justice.show_fall(result)
+
+func _on_gig_accepted(request: Dictionary) -> void:
+	if gig_pin != null and is_instance_valid(gig_pin):
+		gig_pin.queue_free()
+	var best: Dictionary = {}
+	var best_distance := 0.0
+	for building in city.buildings:
+		var point: Vector2 = city.door_position(building)
+		var distance := point.distance_to(player.position)
+		if distance > 260.0 and distance < 1200.0 and distance > best_distance:
+			best_distance = distance
+			best = building
+	if best.is_empty():
+		best = city.buildings[0]
+	gig_pin = GigPinScript.new()
+	gig_pin.position = city.door_position(best)
+	gig_pin.z_index = 4
+	city.add_child(gig_pin)
+	_gig_started_ms = Time.get_ticks_msec()
+	_gig_crashed = false
+	hud.show_message("Gig accepted", "%s. Go to the pin on the map." % str(request.get("name", "Gig")), 3.5)
+
+func _update_gig() -> void:
+	if GameState.life.gig_active.is_empty():
+		if gig_pin != null and is_instance_valid(gig_pin):
+			gig_pin.queue_free()
+			gig_pin = null
+		return
+	if gig_pin == null or not is_instance_valid(gig_pin):
+		return
+	if player.position.distance_to(gig_pin.position) > 64.0:
+		return
+	var elapsed := float(Time.get_ticks_msec() - _gig_started_ms) / 1000.0
+	var result: Dictionary = GameState.life.finish_gig(_rng, elapsed, _gig_crashed)
+	gig_pin.queue_free()
+	gig_pin = null
+	_gig_crashed = false
+	GameState.save_game()
+	_refresh()
+	if bool(result.get("ok", false)):
+		hud.show_message("Gig done", "+$%d  Rating %.1f" % [int(result["pay"]), float(result["rating"])], 4.0)
 
 func _show_injury(injury_id: String, text: String) -> void:
 	GameState.save_game()

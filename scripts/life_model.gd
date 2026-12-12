@@ -9,6 +9,8 @@ const LifeScenarios = preload("res://data/life_scenarios.gd")
 const Weather = preload("res://data/weather.gd")
 const Crime = preload("res://data/crime.gd")
 const Jobs = preload("res://data/jobs.gd")
+const JobCatalog = preload("res://data/job_catalog.gd")
+const Gigs = preload("res://data/gigs.gd")
 const Homes = preload("res://data/homes.gd")
 const ShopItems = preload("res://data/shop_items.gd")
 const CityState = preload("res://scripts/city_state.gd")
@@ -18,7 +20,7 @@ const MIN_STAT := 0.0
 const MAX_STAT := 100.0
 const MAX_LOG := 10
 const MAX_MOMENTS := 10
-const SAVE_VERSION := 5
+const SAVE_VERSION := 6
 const PARENT_JOBS := ["Shop helper", "Factory worker", "Nurse", "Teacher", "Office clerk",
 	"Driver", "Cook", "Cleaner", "Guard", "Bank clerk"]
 const PARENT_TRAITS := ["kind", "greedy", "shy", "loud", "honest", "sneaky", "funny", "strict"]
@@ -168,6 +170,20 @@ var event_seen: Array[String] = []
 var population_data: Dictionary = {}
 var job_market: Array[Dictionary] = []
 
+# Career jobs, shifts and gig work.
+var career_id := ""
+var job_week := -1
+var job_listings: Array[Dictionary] = []
+var shift_day := 0
+var shift_done := true
+var shift_warnings := 0
+var shift_strikes := 0
+var shifts_worked := 0
+var gig_rating := 5.0
+var gig_done := 0
+var gig_active: Dictionary = {}
+var gig_kind_counts := {"ride": 0, "food": 0, "moving": 0, "cleaning": 0}
+
 # Crime, the law and the body.
 var traits: Array = []
 var stolen_goods: Array = []
@@ -263,6 +279,18 @@ func start(player_name: String, family_background: String) -> void:
 	event_seen.clear()
 	population_data = {}
 	job_market.clear()
+	career_id = ""
+	job_week = -1
+	job_listings.clear()
+	shift_day = 0
+	shift_done = true
+	shift_warnings = 0
+	shift_strikes = 0
+	shifts_worked = 0
+	gig_rating = 5.0
+	gig_done = 0
+	gig_active = {}
+	gig_kind_counts = {"ride": 0, "food": 0, "moving": 0, "cleaning": 0}
 	traits.clear()
 	stolen_goods.clear()
 	record.clear()
@@ -342,6 +370,8 @@ func start_seeded(player_name: String, family_background: String, seed_value: in
 		job_market[j] = swap
 	for key in STAT_KEYS:
 		set_stat(key, get_stat(key) + rng.randf_range(-5.0, 5.0))
+	refresh_job_list(true)
+	_begin_shift_day()
 	money += rng.randi_range(-40, 160)
 	if themes.has("rags_to_riches"):
 		money = maxi(20, money - 120)
@@ -552,6 +582,8 @@ func apply_for_job(job_id: String) -> Dictionary:
 	if get_stat("looks") < float(def["looks"]):
 		return {"ok": false, "reason": "Your Looks are too low. You need %d." % int(def["looks"])}
 	employed = true
+	career_id = ""
+	shift_done = true
 	salary = CityState.pay_for(city, int(def["pay"]))
 	job = str(def["name"])
 	job_difficulty = str(def["difficulty"])
@@ -591,6 +623,241 @@ func ask_for_raise(rng: RandomNumberGenerator = null) -> Dictionary:
 		salary = int(salary * 1.1) + 100
 		return {"ok": true, "reason": "Your boss said yes. Pay is now $%d." % salary}
 	return {"ok": false, "reason": "Your boss said no."}
+
+func current_week() -> int:
+	return int((day - 1) / 7)
+
+## The weekly job list changes every week. True when it changed.
+func refresh_job_list(force: bool = false) -> bool:
+	var week := current_week()
+	if not force and week == job_week and not job_listings.is_empty():
+		return false
+	job_week = week
+	job_listings.clear()
+	for job_id in JobCatalog.weekly_ids(seed, week):
+		var job: Dictionary = JobCatalog.get_job(str(job_id))
+		if not job.is_empty():
+			job_listings.append(JobCatalog.listing_for(job, seed, week))
+	return true
+
+func weekly_jobs() -> Array:
+	if job_listings.is_empty():
+		refresh_job_list(true)
+	return job_listings
+
+func job_listing(job_id: String) -> Dictionary:
+	for job in weekly_jobs():
+		if str(job["id"]) == job_id:
+			return job
+	return {}
+
+func career_job() -> Dictionary:
+	return JobCatalog.get_job(career_id)
+
+func skill_value(key: String) -> float:
+	if key == "smarts":
+		return get_stat("smarts")
+	if key == "looks":
+		return get_stat("looks")
+	return get_skill(key)
+
+func raise_job_skill(key: String, amount: float) -> void:
+	if key == "smarts" or key == "looks":
+		add_stat(key, amount)
+	else:
+		add_skill(key, amount)
+
+## Why this job is out of reach now, or "" when the player can apply.
+func job_gate_reason(job_id: String) -> String:
+	var job: Dictionary = JobCatalog.get_job(job_id)
+	if job.is_empty():
+		return "There is no such job."
+	if age < int(job["age"]):
+		return "You must be %d." % int(job["age"])
+	if str(job["education"]) == "school" and age < 18 and not has_degree:
+		return "You need a school diploma."
+	if str(job["education"]) == "college" and not has_degree:
+		return "You need a college degree."
+	if bool(job.get("trusted", false)) and convictions > 0:
+		return "Your record is a problem for this job."
+	if bool(job.get("physical", false)) and (day < physical_locked_until or has_injury("broken_legs")):
+		return "Your legs are not healed. No physical work yet."
+	var need := float(job["need"])
+	var have := skill_value(str(job["skill"]))
+	if have < need:
+		return "You need %s %d. You have %d." % [str(job["skill"]).capitalize(), int(need), int(have)]
+	return ""
+
+## A short interview with a real roll. A pass hires the player for a shift job.
+func interview_for_job(job_id: String, rng: RandomNumberGenerator) -> Dictionary:
+	var listing := job_listing(job_id)
+	if listing.is_empty():
+		return {"ok": false, "passed": false, "reason": "This job is not hiring this week."}
+	var gate := job_gate_reason(job_id)
+	if gate != "":
+		return {"ok": false, "passed": false, "reason": gate}
+	var job: Dictionary = JobCatalog.get_job(job_id)
+	var margin := skill_value(str(job["skill"])) - float(job["need"])
+	var chance := 45.0 + margin * 0.8 + get_skill("charm") * 0.15 + get_stat("looks") * 0.1
+	chance = clampf(chance, 10.0, 95.0)
+	var roll := rng.randf() * 100.0
+	if roll > chance:
+		add_log_line("You failed the interview for %s." % str(job["name"]))
+		return {"ok": false, "passed": false, "chance": int(chance), "roll": int(roll),
+			"reason": "The interview did not go well. Try again next week."}
+	var job_name := str(job["name"])
+	employed = true
+	career_id = job_id
+	self.job = job_name
+	job_difficulty = "normal" if float(job["need"]) < 45.0 else "hard"
+	salary = 0
+	shift_warnings = 0
+	shift_strikes = 0
+	shift_done = true
+	_begin_shift_day()
+	add_log_line("You got the job: %s." % job_name)
+	add_moment("You started work as a %s." % job_name)
+	return {"ok": true, "passed": true, "chance": int(chance), "roll": int(roll),
+		"reason": "You passed the interview. You got the job: %s." % job_name}
+
+func quit_career() -> void:
+	if career_id == "":
+		return
+	add_log_line("You quit your job as a %s." % job)
+	career_id = ""
+	employed = false
+	salary = 0
+	job = "Unemployed"
+	job_difficulty = "none"
+	shift_done = true
+
+## The shift for today, or {} when there is none.
+func shift_today() -> Dictionary:
+	if career_id == "":
+		return {}
+	var job: Dictionary = career_job()
+	if job.is_empty():
+		return {}
+	if not JobCatalog.works_on_day(job, (day - 1) % 7):
+		return {}
+	return job
+
+func shift_status() -> String:
+	if career_id == "":
+		return "No shift job."
+	var job: Dictionary = shift_today()
+	if job.is_empty():
+		return "No shift today."
+	if shift_done:
+		return "Shift done for today."
+	return "Shift today at %02d:00 (%s)." % [int(job["start"]), JobCatalog.hours_label(job)]
+
+func _begin_shift_day() -> void:
+	shift_day = day
+	var job: Dictionary = shift_today()
+	shift_done = job.is_empty()
+
+## Missing a scheduled shift is a strike. Three strikes lose the job.
+func _end_shift_day(summary: Dictionary) -> void:
+	if career_id == "" or shift_day != day:
+		return
+	var job: Dictionary = shift_today()
+	if job.is_empty() or shift_done:
+		return
+	shift_strikes += 1
+	add_log_line("You missed a shift as a %s. Strike %d." % [job["name"], shift_strikes])
+	summary["lines"].append("You missed your shift. Strike %d of 3." % shift_strikes)
+	if shift_strikes >= 3:
+		summary["lines"].append("You lost your job: too many missed shifts.")
+		add_moment("You were fired for missing shifts.")
+		career_id = ""
+		employed = false
+		self.job = "Unemployed"
+		salary = 0
+		shift_done = true
+
+## Work the shift at the right workplace. Late means a warning.
+func work_shift_at(place_kind: String, rng: RandomNumberGenerator) -> Dictionary:
+	if career_id == "":
+		return {"ok": false, "reason": "You have no shift job."}
+	var job: Dictionary = career_job()
+	if job.is_empty():
+		return {"ok": false, "reason": "Your old job is gone."}
+	if shift_today().is_empty():
+		return {"ok": false, "reason": "You are not on the rota today."}
+	if place_kind != str(job["place"]):
+		return {"ok": false, "reason": "This is not your workplace."}
+	if shift_done:
+		return {"ok": false, "reason": "You already worked today."}
+	var now: float = minutes / 60.0
+	var start := float(job["start"])
+	if now < start - 0.5:
+		return {"ok": false, "reason": "Your shift starts at %02d:00." % int(start)}
+	if now > start + 4.0:
+		return {"ok": false, "reason": "You came too late for this shift."}
+	var late := now > start + 0.25
+	if late:
+		shift_warnings += 1
+	shift_done = true
+	shifts_worked += 1
+	var pay := JobCatalog.shift_pay(job, int(now))
+	money += pay
+	advance_clock(float(job["len"]) * 60.0)
+	add_need("energy", -12.0 - float(job["len"]))
+	add_need("hunger", -6.0)
+	raise_job_skill(str(job["skill"]), 1.5)
+	if bool(job.get("physical", false)):
+		add_stat("fitness", 0.5)
+	add_log_line("You worked a shift as a %s. +$%d." % [job["name"], pay])
+	return {"ok": true, "pay": pay, "late": late, "warning": late,
+		"warnings": shift_warnings, "strikes": shift_strikes,
+		"reason": "%sYour shift is done. +$%d." % ["You were late. " if late else "", pay]}
+
+func can_work_shift_at(place_kind: String) -> bool:
+	if career_id == "" or shift_done:
+		return false
+	var job: Dictionary = career_job()
+	return not job.is_empty() and str(job["place"]) == place_kind and not shift_today().is_empty()
+
+# ---------------------------------------------------------------- gig work
+
+func accept_gig(request: Dictionary) -> Dictionary:
+	if request.is_empty():
+		return {"ok": false, "reason": "No request."}
+	if not gig_active.is_empty():
+		return {"ok": false, "reason": "Finish your current gig first."}
+	gig_active = request.duplicate(true)
+	return {"ok": true, "reason": "Gig accepted. Go to the pin."}
+
+func finish_gig(rng: RandomNumberGenerator, elapsed_minutes: float = 0.0, crashed: bool = false) -> Dictionary:
+	if gig_active.is_empty():
+		return {"ok": false, "reason": "You have no gig."}
+	var request: Dictionary = gig_active
+	var kind := str(request.get("kind", "ride"))
+	var late: bool = elapsed_minutes > float(request.get("limit", 8.0))
+	var tip: int = 0 if (late or crashed) else int(request.get("tip", 0))
+	var pay := Gigs.earnings(kind, float(request.get("distance", 1.0)), hour(), weather, gig_rating, tip)
+	if late:
+		pay = int(pay * 0.7)
+	if crashed:
+		pay = int(pay * 0.4)
+	money += pay
+	gig_done += 1
+	if gig_kind_counts.has(kind):
+		gig_kind_counts[kind] += 1
+	var old_rating := gig_rating
+	gig_rating = Gigs.rating_after(gig_rating, late, crashed)
+	gig_active = {}
+	add_log_line("Gig done: %s. +$%d." % [str(request.get("name", kind)), pay])
+	return {"ok": true, "pay": pay, "tip": tip, "late": late, "crashed": crashed,
+		"rating_before": old_rating, "rating": gig_rating,
+		"reason": "Gig done. +$%d. Rating %.1f." % [pay, gig_rating]}
+
+func cancel_gig() -> void:
+	gig_active = {}
+
+func gig_tip_roll(rng: RandomNumberGenerator) -> int:
+	return Gigs.roll_tip(gig_rating, rng)
 
 func _work_year(rng: RandomNumberGenerator, summary: Dictionary) -> void:
 	if employed:
@@ -1374,8 +1641,11 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 	var summary := {"day": day, "earned": 0, "spent": 0, "lines": []}
 	if dead:
 		return summary
+	_end_shift_day(summary)
 	day += 1
 	minutes = 7.0 * 60.0
+	refresh_job_list()
+	_begin_shift_day()
 	var market_news: Array = CityState.tick_day(city, day, rng, reputation)
 	for line in market_news:
 		summary["lines"].append(str(line))
@@ -1400,7 +1670,7 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 
 	# Pay every week.
 	if day % 7 == 0:
-		if employed:
+		if employed and career_id == "":
 			var pay := int(salary / 52.0)
 			money += pay
 			summary["earned"] += pay
@@ -1713,6 +1983,18 @@ func to_dict() -> Dictionary:
 		"event_seen": event_seen.duplicate(),
 		"population_data": population_data.duplicate(true),
 		"job_market": job_market.duplicate(true),
+		"career_id": career_id,
+		"job_week": job_week,
+		"job_listings": job_listings.duplicate(true),
+		"shift_day": shift_day,
+		"shift_done": shift_done,
+		"shift_warnings": shift_warnings,
+		"shift_strikes": shift_strikes,
+		"shifts_worked": shifts_worked,
+		"gig_rating": snappedf(gig_rating, 0.1),
+		"gig_done": gig_done,
+		"gig_active": gig_active.duplicate(true),
+		"gig_kind_counts": gig_kind_counts.duplicate(),
 		"traits": traits.duplicate(),
 		"stolen_goods": stolen_goods.duplicate(),
 		"record": record.duplicate(),
@@ -1891,6 +2173,31 @@ func from_dict(data: Dictionary) -> void:
 		var job_copy: Dictionary = (job as Dictionary).duplicate(true)
 		job_copy["pay"] = int(job_copy.get("pay", 0))
 		job_market.append(job_copy)
+	career_id = str(data.get("career_id", ""))
+	job_week = int(data.get("job_week", -1))
+	job_listings.clear()
+	for listing in data.get("job_listings", []):
+		if typeof(listing) != TYPE_DICTIONARY:
+			continue
+		var copy: Dictionary = (listing as Dictionary).duplicate(true)
+		for number_key in ["pay", "need", "age", "start", "len", "week"]:
+			if copy.has(number_key):
+				copy[number_key] = int(copy[number_key])
+		job_listings.append(copy)
+	shift_day = int(data.get("shift_day", day))
+	shift_done = bool(data.get("shift_done", true))
+	shift_warnings = int(data.get("shift_warnings", 0))
+	shift_strikes = int(data.get("shift_strikes", 0))
+	shifts_worked = int(data.get("shifts_worked", 0))
+	gig_rating = snappedf(clampf(float(data.get("gig_rating", 5.0)), 1.0, 5.0), 0.1)
+	gig_done = int(data.get("gig_done", 0))
+	var saved_gig: Variant = data.get("gig_active", {})
+	if typeof(saved_gig) == TYPE_DICTIONARY:
+		gig_active = (saved_gig as Dictionary).duplicate(true)
+	var saved_counts: Variant = data.get("gig_kind_counts", {})
+	for key in gig_kind_counts.keys():
+		if typeof(saved_counts) == TYPE_DICTIONARY and (saved_counts as Dictionary).has(key):
+			gig_kind_counts[key] = int((saved_counts as Dictionary)[key])
 	traits.clear()
 	for trait_item in data.get("traits", []):
 		traits.append(str(trait_item))
@@ -1928,6 +2235,18 @@ func from_dict(data: Dictionary) -> void:
 		forecast.append(str(kind))
 	if forecast.is_empty():
 		forecast = Weather.forecast(seed, day, weather)
+	# Version 5 had an old yearly job and no career, shift or gig fields.
+	if loaded_version < 6:
+		refresh_job_list(true)
+		if employed and career_id == "":
+			var wanted := job.strip_edges().to_lower()
+			for entry in JobCatalog.all():
+				if str(entry["name"]).to_lower() == wanted:
+					career_id = str(entry["id"])
+					salary = 0
+					shift_day = day
+					_begin_shift_day()
+					break
 
 ## Rounds the market numbers, so a save and a load give the same numbers.
 func _normalized_city() -> Dictionary:

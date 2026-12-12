@@ -3,6 +3,7 @@ extends Node2D
 ## The origin is at the feet.
 
 const City = preload("res://data/city.gd")
+const Art = preload("res://scripts/art_library.gd")
 
 var person_name := "Anna"
 var job_name := "Shop helper"
@@ -35,6 +36,19 @@ var _bus_pending := false
 var _speed := 44.0
 var _walk_time := 0.0
 var _moving := false
+var _dir := 0
+var sprite: Sprite2D
+
+func _ready() -> void:
+	sprite = Sprite2D.new()
+	sprite.texture = Art.person_texture(0)
+	sprite.hframes = 4
+	sprite.vframes = 5
+	sprite.centered = true
+	sprite.offset = Vector2(0, -12)
+	sprite.scale = Vector2(1.2, 1.2)
+	sprite.frame = 16
+	add_child(sprite)
 
 ## What a person does at a given hour.
 static func activity_for(hour_value: int) -> String:
@@ -60,6 +74,9 @@ func setup(city_node: Node2D, home: Dictionary, work: Dictionary, leisure: Dicti
 	shirt = new_shirt
 	_inside_building = home
 	_hidden = true
+	if sprite != null:
+		var index := absi(person_name.hash()) + person_id if person_id >= 0 else absi(person_name.hash())
+		sprite.texture = Art.person_texture(index)
 	if not home.is_empty():
 		position = city.door_front(home)
 	queue_redraw()
@@ -78,6 +95,12 @@ func _process(delta: float) -> void:
 		if _wait <= 0.0:
 			_on_wait_done()
 	visible = not _hidden
+	if sprite != null:
+		if _moving and not _hidden:
+			var row: int = [0, 1, 2, 3][_dir]
+			sprite.frame = row * 4 + int(_walk_time * 8.0) % 4
+		else:
+			sprite.frame = 16
 
 func _on_hour(hour_value: int) -> void:
 	var activity := activity_for(hour_value)
@@ -138,7 +161,12 @@ func _walk(delta: float) -> void:
 		position = target
 		_path_index += 1
 		return
-	position += to_target.normalized() * _speed * delta
+	var direction := to_target.normalized()
+	if absf(direction.x) > absf(direction.y):
+		_dir = 2 if direction.x > 0.0 else 1
+	else:
+		_dir = 0 if direction.y > 0.0 else 3
+	position += direction * _speed * delta
 	_walk_time += delta
 	_moving = true
 	queue_redraw()
@@ -178,17 +206,5 @@ func say_line() -> String:
 	return lines[randi() % lines.size()]
 
 func _draw() -> void:
-	var bob := 0.0
-	if _moving:
-		bob = -1.0 if int(_walk_time * 6.0) % 2 == 0 else 0.0
-	draw_circle(Vector2(0, -2), 5.0, Color(0, 0, 0, 0.22))
-	var base := Vector2(0, bob)
-	draw_rect(Rect2(base + Vector2(-4, -7), Vector2(3, 6)), Color("2f3d57"))
-	draw_rect(Rect2(base + Vector2(1, -7), Vector2(3, 6)), Color("2f3d57"))
-	draw_rect(Rect2(base + Vector2(-5, -17), Vector2(10, 11)), shirt)
-	draw_rect(Rect2(base + Vector2(-6, -16), Vector2(2, 8)), skin)
-	draw_rect(Rect2(base + Vector2(4, -16), Vector2(2, 8)), skin)
-	draw_rect(Rect2(base + Vector2(-4, -25), Vector2(8, 9)), skin)
-	draw_rect(Rect2(base + Vector2(-4, -26), Vector2(8, 3)), Color("4a3423"))
-	draw_rect(Rect2(base + Vector2(-2, -21), Vector2(1, 1)), Color("2a2a2a"))
-	draw_rect(Rect2(base + Vector2(1, -21), Vector2(1, 1)), Color("2a2a2a"))
+	draw_circle(Vector2(0, -2), 6.0, Color(0, 0, 0, 0.20))
+	draw_rect(Rect2(Vector2(-4, -3), Vector2(8, 2)), Color(0, 0, 0, 0.12))

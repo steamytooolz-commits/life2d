@@ -9,12 +9,7 @@ const ACCEL := 760.0
 const FRICTION := 1050.0
 const RUN_MULT := 1.45
 const GRAVITY := 900.0
-const SKIN := Color("f0c49a")
-const HAIR := Color("4a3423")
-const SHIRT := Color("4a90d9")
-const PANTS := Color("2f3d57")
-const SHOE := Color("3b2b1f")
-const EYE := Color("2a2a2a")
+const Art = preload("res://scripts/art_library.gd")
 
 ## 0 = down, 1 = up, 2 = left, 3 = right
 var facing := 0
@@ -34,6 +29,18 @@ var _climb_wait := 0.0
 var _step_timer := 0.0
 var _tree_timer := 0.0
 var _steps: Array = []
+var sprite: Sprite2D
+
+func _ready() -> void:
+	sprite = Sprite2D.new()
+	sprite.texture = Art.person_texture(0)
+	sprite.hframes = 4
+	sprite.vframes = 5
+	sprite.centered = true
+	sprite.offset = Vector2(0, -12)
+	sprite.scale = Vector2(1.5, 1.5)
+	sprite.frame = 16
+	add_child(sprite)
 
 func _process(delta: float) -> void:
 	_climb_wait = maxf(0.0, _climb_wait - delta)
@@ -79,7 +86,20 @@ func _process(delta: float) -> void:
 		if _tree_timer <= 0.0 and world != null:
 			_tree_timer = 0.4
 			world.shake_at(position)
+	_update_sprite()
 	queue_redraw()
+
+func _update_sprite() -> void:
+	if sprite == null:
+		return
+	var row: int = [0, 3, 1, 2][facing]
+	if _on_branch:
+		sprite.frame = 17
+	elif _moving:
+		sprite.frame = row * 4 + int(_walk_time * 8.0) % 4
+	else:
+		sprite.frame = 16
+	sprite.position = Vector2(0, -_jump_z)
 
 func _jump_step(delta: float) -> void:
 	if _jump_z <= 0.0 and _jump_vz <= 0.0:
@@ -185,7 +205,6 @@ func _draw() -> void:
 	var bob := 0.0
 	if _moving and jump <= 0.0:
 		bob = -2.0 if int(_walk_time * 7.0) % 2 == 0 else 0.0
-	var base := Vector2(0.0, bob - jump)
 	# Footstep puffs and splashes stay on the ground.
 	for step in _steps:
 		var age := float(step["age"])
@@ -197,38 +216,4 @@ func _draw() -> void:
 			draw_circle(local, 2.5 + age * 4.0, Color(0.75, 0.72, 0.6, 0.35 * fade))
 	# Shadow stays on the ground and shrinks with height.
 	var shadow_scale := clampf(1.0 - jump / 150.0, 0.35, 1.0)
-	draw_circle(Vector2(0, -3), 9.0 * shadow_scale, Color(0, 0, 0, 0.22 * shadow_scale))
-
-	# Legs.
-	var leg_lift := 0.0
-	if _moving:
-		leg_lift = 2.0 if int(_walk_time * 7.0) % 2 == 0 else -2.0
-	draw_rect(Rect2(base + Vector2(-7, -11), Vector2(6, 10)), PANTS)
-	draw_rect(Rect2(base + Vector2(1, -11 + leg_lift), Vector2(6, 10)), PANTS)
-	draw_rect(Rect2(base + Vector2(-8, -3), Vector2(8, 3)), SHOE)
-	draw_rect(Rect2(base + Vector2(0, -3 + leg_lift), Vector2(8, 3)), SHOE)
-
-	# Body and arms.
-	draw_rect(Rect2(base + Vector2(-8, -25), Vector2(16, 15)), SHIRT)
-	draw_rect(Rect2(base + Vector2(-11, -23), Vector2(4, 12)), SKIN)
-	draw_rect(Rect2(base + Vector2(7, -23), Vector2(4, 12)), SKIN)
-
-	# Head.
-	draw_rect(Rect2(base + Vector2(-7, -39), Vector2(14, 14)), SKIN)
-	match facing:
-		0:
-			draw_rect(Rect2(base + Vector2(-8, -40), Vector2(16, 6)), HAIR)
-			draw_rect(Rect2(base + Vector2(-8, -35), Vector2(2, 6)), HAIR)
-			draw_rect(Rect2(base + Vector2(6, -35), Vector2(2, 6)), HAIR)
-			draw_rect(Rect2(base + Vector2(-4, -31), Vector2(2, 2)), EYE)
-			draw_rect(Rect2(base + Vector2(2, -31), Vector2(2, 2)), EYE)
-		1:
-			draw_rect(Rect2(base + Vector2(-8, -40), Vector2(16, 14)), HAIR)
-		2:
-			draw_rect(Rect2(base + Vector2(-8, -40), Vector2(16, 6)), HAIR)
-			draw_rect(Rect2(base + Vector2(-8, -35), Vector2(3, 7)), HAIR)
-			draw_rect(Rect2(base + Vector2(-7, -31), Vector2(2, 2)), EYE)
-		3:
-			draw_rect(Rect2(base + Vector2(-8, -40), Vector2(16, 6)), HAIR)
-			draw_rect(Rect2(base + Vector2(5, -35), Vector2(3, 7)), HAIR)
-			draw_rect(Rect2(base + Vector2(3, -31), Vector2(2, 2)), EYE)
+	draw_circle(Vector2(0, -3), 10.0 * shadow_scale, Color(0, 0, 0, 0.22 * shadow_scale))

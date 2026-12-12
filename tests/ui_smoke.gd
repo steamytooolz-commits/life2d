@@ -25,12 +25,51 @@ func _run() -> void:
 
 	main._open_phone()
 	await process_frame
-	for tab in ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Street", "Settings"]:
+	for tab in ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Settings"]:
 		main.phone._select(tab)
 		await process_frame
 		_check(main.phone, "phone " + tab)
 	print("PHONE TEXTS: %d" % _texts(main.phone).size())
 	main.phone.close()
+	await create_timer(0.3).timeout
+
+	# Gig app: make an offer, accept it, walk to the pin and get paid.
+	main._open_phone()
+	main.phone._select("Gigs")
+	main.phone._request_gig("ride")
+	await process_frame
+	_check(main.phone, "phone gig offer")
+	main.phone._do_accept_gig()
+	await process_frame
+	print("GIG ACTIVE: %s" % str(not state.life.gig_active.is_empty()))
+	print("GIG PIN: %s" % str(main.gig_pin != null))
+	if main.gig_pin != null:
+		var done_before: int = state.life.gig_done
+		main.player.position = main.gig_pin.position
+		await process_frame
+		await process_frame
+		print("GIG DONE: %d -> %d, rating %.1f" % [done_before, state.life.gig_done, state.life.gig_rating])
+		_check(main.hud, "hud after gig")
+
+	# Shift card at a real workplace.
+	state.life.employed = true
+	state.life.career_id = "cashier"
+	state.life.job = "Cashier"
+	state.life.minutes = 8.0 * 60.0
+	state.life.shift_done = false
+	state.life.shift_day = state.life.day
+	var mall: Dictionary = main.city.buildings_by_kind("mall")[0]
+	main._open_door(mall)
+	await process_frame
+	_check(main.door_panel, "shift card")
+	for text in _texts(main.door_panel):
+		if text.length() > 2:
+			print("  SHIFT: ", text)
+	main.screens._do_shift()
+	await process_frame
+	_check(main.door_panel, "shift result")
+	print("SHIFT WORKED: %d, warnings %d" % [state.life.shifts_worked, state.life.shift_warnings])
+	main.door_panel.close()
 	await create_timer(0.3).timeout
 
 	state.life.last_crime = "car"
