@@ -558,7 +558,7 @@ func gossip_round(hour_value: int, day: int, rng: RandomNumberGenerator, count: 
 
 ## The line a person says to the player. The line uses the traits, the mood
 ## and the memory of that person.
-func talk(id: int, player_name: String, player_job: String, day: int) -> Dictionary:
+func talk(id: int, player_name: String, player_job: String, day: int, player_rep: int = 50) -> Dictionary:
 	var p := person(id)
 	if p.is_empty():
 		return {"line": "Hello.", "attitude": "neutral", "opinion": 50, "mood": 50, "memory": ""}
@@ -571,7 +571,14 @@ func talk(id: int, player_name: String, player_job: String, day: int) -> Diction
 	var best := player_memory_of(id)
 	var attitude := "neutral"
 	var line := ""
-	if not best.is_empty() and int(best.get("value", 0)) <= -3:
+	# The town paper changes the player's public name. People react to it.
+	if best.is_empty() and player_rep <= 25:
+		attitude = "cold"
+		line = COLD_LINES[variant] % player_name
+	elif best.is_empty() and player_rep >= 75:
+		attitude = "warm"
+		line = WARM_LINES[variant] % player_name
+	elif not best.is_empty() and int(best.get("value", 0)) <= -3:
 		attitude = "cold"
 		line = COLD_LINES[variant] % player_name
 	elif player_convictions > 0 and opinion < 55:

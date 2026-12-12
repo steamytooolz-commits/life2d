@@ -17,6 +17,7 @@ const Art = preload("res://scripts/art_library.gd")
 const Economy = preload("res://data/economy.gd")
 const Politics = preload("res://data/politics.gd")
 const ShopItems = preload("res://data/shop_items.gd")
+const TouchScript = preload("res://scripts/ui/touch_controls.gd")
 const TEST_SAVE := "user://test_life_save.json"
 
 var _passed := 0
@@ -97,6 +98,14 @@ func _init() -> void:
 	test_politics_bribe_and_scandal()
 	test_politics_headless_runs()
 	test_piece4d_save()
+	# Piece 5 tests.
+	test_touch_joystick()
+	test_politics_votes_and_rivals()
+	test_dynasty()
+	test_rival_system()
+	test_market_power()
+	test_town_paper()
+	test_piece5_save()
 	print("Job types: %d" % JobCatalog.count())
 	print("Gig types: %d, gigs done in tests: %d" % [Gigs.KINDS.size(), _gig_total])
 	print("")
@@ -1060,7 +1069,7 @@ func test_piece4b_save() -> void:
 	check(loaded != null, "the crime and injury state loads")
 	if loaded == null:
 		return
-	check(loaded.loaded_version == 7, "the new save is version 7")
+	check(loaded.loaded_version == 8, "the new save is version 8")
 	check(loaded.injuries == life.injuries, "injuries survive the save")
 	check(loaded.illness == life.illness, "the illness survives the save")
 	check(is_equal_approx(loaded.wetness, life.wetness), "wetness survives the save")
@@ -1084,7 +1093,7 @@ func test_population_save() -> void:
 	check(loaded != null, "a save with 200 people loads")
 	if loaded == null:
 		return
-	check(loaded.loaded_version == 7, "the save version is 7")
+	check(loaded.loaded_version == 8, "the save version is 8")
 	check(int(loaded.population_data.get("people", []).size()) == 200, "all 200 people survive the save")
 	var restored = PopulationScript.new()
 	restored.setup(loaded.seed)
@@ -1357,7 +1366,7 @@ func test_piece4c_save() -> void:
 	check(loaded != null, "the job and gig state loads")
 	if loaded == null:
 		return
-	check(loaded.loaded_version == 7, "the new save is version 7")
+	check(loaded.loaded_version == 8, "the new save is version 8")
 	check(loaded.career_id == life.career_id, "the career job survives the save")
 	check(loaded.job_week == life.job_week, "the job week survives the save")
 	check(loaded.job_listings == life.job_listings, "the weekly job list survives the save")
@@ -1504,7 +1513,7 @@ func test_economy_loans_and_page() -> void:
 	var life := _new_life()
 	life.money = 5000
 	var page: Dictionary = life.economy_snapshot()
-	check(int(page["rows"].size()) == 12, "the economy page lists all 12 goods")
+	check(int(page["rows"].size()) == 14, "the economy page lists all 14 goods")
 	var row: Dictionary = page["rows"][0]
 	check(int(row["price"]) == Economy.price_int(life.city, str(row["id"])), "the page price comes from the market")
 	var item: Dictionary = ShopItems.get_item("coat")
@@ -1540,14 +1549,14 @@ func test_politics_steps() -> void:
 	var joined: Dictionary = life.join_party("workers")
 	check(bool(joined["ok"]), "a normal adult can join a party")
 	check(life.political_stage() == 1, "a new member is a volunteer")
-	for expected in range(2, 7):
+	for expected in range(2, 9):
 		var result: Dictionary = _win_next(life)
 		check(bool(result["won"]), "the election was won at stage %d" % expected)
 		check(life.political_stage() == expected, "the step up works: " + Politics.stage_name(expected))
-		if expected == 4:
+		if expected == 5:
 			check((result["seat_lines"] as Array).size() >= 10, "an MP sees the seats area by area")
 	check(life.political_stage_name() == "President", "the top step is president")
-	for expected in range(6, 1, -1):
+	for expected in range(8, 1, -1):
 		life.step_down("Test step down")
 		check(life.political_stage() == expected - 1, "the step down works to " + Politics.stage_name(expected - 1))
 	print("Politics steps: climbed to president and stepped down to %s" % life.political_stage_name())
@@ -1576,7 +1585,7 @@ func test_politics_campaign_and_election() -> void:
 	check(bool(result["ok"]), "the election runs")
 	check(bool(result["won"]), "a strong campaign wins")
 	check(int(result["own_votes"]) > 0 and int(result["total_votes"]) > 0, "the vote count is real")
-	check(float(result["turnout"]) >= 0.3 and float(result["turnout"]) <= 0.9, "turnout is a real share")
+	check(int(result["total_votes"]) == life.town_citizens, "the vote count matches the town")
 	check(life.political_stage() == 2, "a win moves the player up")
 	check(life.political_days_to_election() >= 1459, "the next election is four years away")
 	print("Election: %d own votes, %d rival votes, turnout %d%%, stage %s" % [int(result["own_votes"]), int(result["rival_votes"]), int(round(float(result["turnout"]) * 100.0)), life.political_stage_name()])
@@ -1591,6 +1600,7 @@ func test_politics_campaign_and_election() -> void:
 func test_politics_laws() -> void:
 	var life := _political_life()
 	life.join_party("workers")
+	_win_next(life)
 	_win_next(life)
 	life.political_funds = 1000
 	var approval_before: float = life.political_approval()
@@ -1651,17 +1661,18 @@ func _climb_to(target: int) -> RefCounted:
 	return life
 
 func test_politics_headless_runs() -> void:
-	var mayor := _climb_to(3)
+	var mayor := _climb_to(4)
 	print("Headless politics: mayor reached on day %d at age %d" % [mayor.day, mayor.age])
-	check(mayor.political_stage() >= 3, "a headless life can become mayor")
-	var president := _climb_to(6)
+	check(mayor.political_stage() >= 4, "a headless life can become mayor")
+	var president := _climb_to(8)
 	print("Headless politics: president reached on day %d at age %d" % [president.day, president.age])
-	check(president.political_stage() == 6, "a headless life can become president")
+	check(president.political_stage() == 8, "a headless life can become president")
 	check(president.political_stage_name() == "President", "the president stage has its name")
 
 func test_piece4d_save() -> void:
 	var life := _political_life()
 	life.join_party("workers")
+	_win_next(life)
 	_win_next(life)
 	life.pass_law("fix_roads")
 	life.political_funds = 77
@@ -1670,12 +1681,12 @@ func test_piece4d_save() -> void:
 	var loaded = LifeModel.load_from(TEST_SAVE)
 	check(loaded != null, "a version 7 save loads")
 	if loaded != null:
-		check(loaded.loaded_version == 7, "the save version is 7")
+		check(loaded.loaded_version == 8, "the save version is 8")
 		check(loaded.political_stage() == life.political_stage(), "the political stage survives the save")
 		check(loaded.political_funds == 77, "campaign money survives the save")
 		check(int(loaded.goods_stock["bread"]) == 3, "stored goods survive the save")
 		check(loaded.city.get("laws_active", []).has("fix_roads"), "city laws survive the save")
-		check(loaded.economy_snapshot()["rows"].size() == 12, "the market survives the save")
+		check(loaded.economy_snapshot()["rows"].size() == 14, "the market survives the save")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
 	# A version 6 save gets the new fields.
 	var old := _political_life()
@@ -1692,7 +1703,200 @@ func test_piece4d_save() -> void:
 	if migrated != null:
 		check(migrated.political_stage() == 0, "an old save starts outside politics")
 		check(migrated.city.has("economy"), "an old save gets the free market")
-		check(migrated.economy_snapshot()["rows"].size() == 12, "the migrated market has all goods")
+		check(migrated.economy_snapshot()["rows"].size() == 14, "the migrated market has all goods")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+
+func test_touch_joystick() -> void:
+	var controls = TouchScript.new()
+	controls.size = Vector2(568, 320)
+	var center: Vector2 = controls._joy_point()
+	var touch := InputEventScreenTouch.new()
+	touch.index = 0
+	touch.position = center
+	touch.pressed = true
+	controls._unhandled_input(touch)
+	var drag := InputEventScreenDrag.new()
+	drag.index = 0
+	drag.position = center + Vector2(44, 0)
+	controls._unhandled_input(drag)
+	check(controls.get_vector().x > 0.9, "a touch drag on the joystick gives a right vector")
+	var second := InputEventScreenTouch.new()
+	second.index = 1
+	second.position = Vector2(500, 50)
+	second.pressed = true
+	controls._unhandled_input(second)
+	check(controls.get_vector().x > 0.9, "a second finger does not change the joystick")
+	var player_script = load("res://scripts/player.gd")
+	var player = player_script.new()
+	root.add_child(player)
+	player.set_process(false)
+	player.input_vector = controls.get_vector()
+	var start: Vector2 = player.position
+	for i in range(30):
+		player._process(1.0 / 60.0)
+	var moved: float = player.position.distance_to(start)
+	print("Joystick: touch drag 44 px moved the player %.1f px" % moved)
+	check(moved > 10.0, "the player moves from the joystick touch")
+	var release := InputEventScreenTouch.new()
+	release.index = 0
+	release.position = drag.position
+	release.pressed = false
+	controls._unhandled_input(release)
+	check(controls.get_vector() == Vector2.ZERO, "releasing the finger stops the joystick")
+	player.queue_free()
+
+func test_politics_votes_and_rivals() -> void:
+	var life := _political_life()
+	life.join_party("workers")
+	life.town_citizens = 40
+	life.political["support"] = 95.0
+	life.political["approval"] = 90.0
+	life.political["election_day"] = life.day
+	var result: Dictionary = life.hold_political_election(_rng(21), true)
+	check(int(result["total_votes"]) == 40, "40 citizens give exactly 40 votes")
+	check(int(result["own_votes"]) + int(result["rival_votes"]) == 40, "every vote belongs to a citizen")
+	check(int(result["own_votes"]) >= 1, "the player's own vote is in the count")
+	check(str(result["rival_name"]) != "" and int(result["rival_spend"]) > 0, "a named rival campaigns and spends")
+	print("Town vote: %d of %d citizens, rival %s spent $%d" % [int(result["own_votes"]), int(result["total_votes"]), str(result["rival_name"]), int(result["rival_spend"])])
+	var duty: Dictionary = life.do_political_duty()
+	check(bool(duty["ok"]), "an office has a daily duty")
+	check(not bool(life.do_political_duty()["ok"]), "the duty is done once a day")
+	var weak := _political_life()
+	weak.join_party("business")
+	weak.town_citizens = 40
+	weak.political["support"] = 2.0
+	weak.political["approval"] = 4.0
+	weak.political["election_day"] = weak.day
+	var lost: Dictionary = weak.hold_political_election(_rng(8), true)
+	check(int(lost["own_votes"]) + int(lost["rival_votes"]) == 40, "a loss still counts every citizen")
+
+func test_dynasty() -> void:
+	var life := _new_life()
+	life.age = 105
+	life.next_birthday_day = life.day
+	life.money = 1234
+	life.home = "Flat"
+	life.home_kind = "flat"
+	life.job = "Cook"
+	life.employed = true
+	life.reputation = 77
+	life.advance_day(_rng(1))
+	check(life.dead, "old age ends the life")
+	check(life.family_tree().size() >= 3, "the family tree starts with three generations")
+	var generation: int = life.dynasty_generation()
+	var inherited_money: int = life.money
+	var heir: Dictionary = life.continue_as_heir()
+	check(bool(heir["ok"]), "a child can take over")
+	check(not life.dead and life.age == 18, "the child starts at 18 and is alive")
+	check(life.money == inherited_money, "the child inherits the money")
+	check(life.home == "Flat" and life.job == "Cook", "the child inherits the home and job level")
+	check(life.reputation == 77, "the child inherits the reputation")
+	check(life.dynasty_generation() == generation + 1, "the family moves to the next generation")
+	check(life.family_tree().size() >= 4, "the family tree keeps every generation")
+	print("Dynasty: generation %d, heir %s, money $%d, tree %d people" % [life.dynasty_generation(), life.first_name, life.money, life.family_tree().size()])
+
+func test_rival_system() -> void:
+	var life := _new_life()
+	life.money = 5000
+	check(life.rival_snapshot().size() == 3, "three named rivals follow the player")
+	var first: Dictionary = life.rival_snapshot()[0]
+	var respect_before := int(first["respect"])
+	var helped: Dictionary = life.help_rival(str(first["name"]))
+	check(bool(helped["ok"]), "a rival can be helped")
+	var after_help: Dictionary = life.rival_by_name(str(first["name"]))
+	check(int(after_help["respect"]) > respect_before, "helping raises respect")
+	var exposed: Dictionary = life.expose_rival(str(first["name"]), _rng(5))
+	check(bool(exposed["ok"]) and exposed.has("success"), "a rival can be exposed, with a real result")
+	life.day = 10
+	for rival in life.rivals:
+		rival["last_day"] = 0
+	var acted := 0
+	for i in range(30):
+		life.day = i + 1
+		for rival in life.rivals:
+			rival["last_day"] = 0
+		for line in life._rival_tick(_rng(30 + i)):
+			if not str(line).is_empty():
+				acted += 1
+	check(acted > 0, "rivals act on their own")
+	print("Rivals: %d, acted %d times, %s respect %d anger %d" % [life.rivals.size(), acted, str(after_help["name"]), int(after_help["respect"]), int(after_help["anger"])])
+
+func test_market_power() -> void:
+	var life := _new_life()
+	life.money = 100000
+	var before: int = Economy.price_int(life.city, "bread")
+	var bought: Dictionary = life.buy_good_stock("bread", 10)
+	check(bool(bought["ok"]), "a player can buy a large stock")
+	var after_buy: int = Economy.price_int(life.city, "bread")
+	check(after_buy > before, "holding stock moves the price up")
+	check(int(life.city.economy.player_stock.get("bread", 0)) == 10, "the market sees the player's stock")
+	var sold: Dictionary = life.sell_good_stock("bread", 10)
+	check(bool(sold["ok"]), "the player can sell the stock")
+	var after_sell: int = Economy.price_int(life.city, "bread")
+	check(after_sell < after_buy, "selling stock moves the price down")
+	check(life.goods_stock.has("tools") and life.goods_stock.has("food"), "tools and food can be stored too")
+	print("Market power: bread $%d -> $%d -> $%d" % [before, after_buy, after_sell])
+
+func test_town_paper() -> void:
+	var life := _new_life()
+	life.money = 2000
+	life.reputation = 50
+	life.day = 6
+	life.advance_day(_rng(12))
+	check(life.paper_snapshot().size() >= 1, "the weekly paper prints a story")
+	var story: Dictionary = life.paper_snapshot()[0]
+	check(str(story["headline"]).contains(life.first_name), "the story names the player")
+	var stories_before: int = life.paper_snapshot().size()
+	var money_before_pay: int = life.money
+	var pop = PopulationScript.new()
+	pop.setup(41)
+	var warm: Dictionary = pop.talk(0, life.first_name, life.job, life.day, 85)
+	var cold: Dictionary = pop.talk(0, life.first_name, life.job, life.day, 10)
+	check(str(warm["attitude"]) == "warm" and str(cold["attitude"]) == "cold", "the town treats a famous or shamed player differently")
+	var paid: Dictionary = life.pay_journalist(_rng(4))
+	check(bool(paid["ok"]), "the player can pay a journalist")
+	check(life.money == money_before_pay - 300, "the payment costs real money")
+	if bool(paid.get("success", false)):
+		check(int(life.paper.get("suppressed_until", 0)) > life.day, "a paid story is held back")
+	else:
+		check(life.paper_snapshot().size() > stories_before, "a failed payment becomes a bigger story")
+	print("Town paper: %d stories, pay success %s, approval %.0f" % [life.paper_snapshot().size(), str(paid.get("success", false)), life.political_approval()])
+
+func test_piece5_save() -> void:
+	var life := _new_life()
+	life.town_citizens = 40
+	life.dynasty["generation"] = 5
+	life.rivals[0]["respect"] = 88
+	life.paper["last_day"] = 7
+	life.goods_stock["tools"] = 4
+	life.save_to(TEST_SAVE)
+	var loaded = LifeModel.load_from(TEST_SAVE)
+	check(loaded != null, "a version 8 save loads")
+	if loaded != null:
+		check(loaded.loaded_version == 8, "the save version is 8")
+		check(loaded.town_citizens == 40, "the town size survives the save")
+		check(loaded.dynasty_generation() == 5, "the family generation survives the save")
+		check(int(loaded.rivals[0]["respect"]) == 88, "rival respect survives the save")
+		check(int(loaded.paper.get("last_day", 0)) == 7, "the town paper survives the save")
+		check(int(loaded.goods_stock["tools"]) == 4, "tools survive the save")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+	# A version 7 save still loads and gains the new systems.
+	var old := _new_life()
+	var data: Dictionary = old.to_dict()
+	data["version"] = 7
+	for key in ["town_citizens", "dynasty", "rivals", "paper"]:
+		data.erase(key)
+	var file := FileAccess.open(TEST_SAVE, FileAccess.WRITE)
+	file.store_string(JSON.stringify(data))
+	file.close()
+	var migrated = LifeModel.load_from(TEST_SAVE)
+	check(migrated != null, "a version 7 save still loads")
+	if migrated != null:
+		check(migrated.loaded_version == 7, "the old version is noted")
+		check(migrated.town_citizens == 200, "an old save gets the default town size")
+		check(migrated.rival_snapshot().size() == 3, "an old save gets three rivals")
+		check(migrated.family_tree().size() >= 3, "an old save gets a family tree")
+		check(migrated.economy_snapshot()["rows"].size() == 14, "an old save gets tools and food")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
 
 func checksum(text: String) -> int:

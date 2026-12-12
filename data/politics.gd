@@ -1,24 +1,41 @@
 extends RefCounted
 ## The political ladder: parties, campaigns, elections, laws and the risks.
+## Every vote comes from a person who lives in the town.
 
 const STAGES := [
 	"Private citizen",
 	"Volunteer",
+	"Party worker",
 	"Council member",
 	"Mayor",
 	"Member of Parliament",
 	"Minister",
+	"Party leader",
 	"President",
 ]
 
 const STAGE_RULES := [
 	"You can join a party at 18.",
-	"Campaign for your party. Win a council seat.",
-	"Pass laws for the city. Win the mayor election.",
+	"Help at the party office. Win the first town election to become a party worker.",
+	"Organise the party. Win the next election to sit on the council.",
+	"Attend council meetings. Pass laws. Win the mayoral election.",
 	"Run the city. Win a seat in parliament.",
-	"Vote on national laws. Your party can make you a minister.",
-	"Run a ministry. Win the national election.",
+	"Hold a seat and help people. Your party can make you a minister.",
+	"Run a ministry. Win the party vote to lead it.",
+	"Lead the party. Win the national election to become president.",
 	"You lead the country. The next election is in four years.",
+]
+
+const DUTIES := [
+	"Join a party at 18.",
+	"Help at the party office once a day.",
+	"Organise a party meeting once a day.",
+	"Attend the council and answer people's letters.",
+	"Run the city office and meet residents.",
+	"Hold a public meeting for the people of your seat.",
+	"Run your ministry and check its budget.",
+	"Meet the party and settle its disputes.",
+	"Address the nation and check the country's numbers.",
 ]
 
 const PARTIES := [
@@ -28,6 +45,13 @@ const PARTIES := [
 		"support": 34.0, "rival": "Milo Hart", "colour": "c85448"},
 	{"id": "family", "name": "Family Party", "idea": "Safe streets and stable homes.",
 		"support": 26.0, "rival": "Ruth Bell", "colour": "6f9e55"},
+]
+
+## Three named rivals. They have their own money, respect and anger.
+const RIVALS := [
+	{"name": "Dana Reed", "party": "business", "respect": 46, "anger": 18, "spend": 900},
+	{"name": "Milo Hart", "party": "workers", "respect": 42, "anger": 24, "spend": 700},
+	{"name": "Ruth Bell", "party": "family", "respect": 38, "anger": 12, "spend": 600},
 ]
 
 const PROMISES := [
@@ -99,11 +123,15 @@ static func new_state() -> Dictionary:
 		"bribe_offer": 0,
 		"donor_offer": 0,
 		"rival_leak_day": 0,
+		"duty_day": 0,
 		"record": [],
 	}
 
 static func stage_name(stage: int) -> String:
 	return str(STAGES[clampi(stage, 0, STAGES.size() - 1)])
+
+static func stage_duty(stage: int) -> String:
+	return str(DUTIES[clampi(stage, 0, DUTIES.size() - 1)])
 
 static func party(party_id: String) -> Dictionary:
 	for item in PARTIES:
@@ -123,10 +151,10 @@ static func promise(promise_id: String) -> Dictionary:
 			return item
 	return {}
 
-## A real vote count. Support, approval, the weather, the news and a scandal
-## all move the result. The rival is a real candidate with a real share.
+## A real vote count. The town has a fixed number of citizens. Every citizen
+## casts one vote, and the player's own vote is one of them.
 static func election_result(state: Dictionary, city: Dictionary, rng: RandomNumberGenerator,
-		weather: String = "clear") -> Dictionary:
+		weather: String = "clear", citizens: int = 200, rival_data: Dictionary = {}) -> Dictionary:
 	var support := float(state.get("support", 20.0))
 	var approval := float(state.get("approval", 50.0))
 	var heat := float(state.get("scandal_heat", 0.0))
@@ -144,18 +172,23 @@ static func election_result(state: Dictionary, city: Dictionary, rng: RandomNumb
 			weather_effect = -2.0
 		_:
 			weather_effect = 1.0
-	var own := clampf(support * 0.72 + approval * 0.16 + base * 0.12 + mood * 0.08 + weather_effect - heat * 0.55, 3.0, 97.0)
-	var rival := clampf(52.0 - (own - 50.0) * 0.45 + rng.randf_range(-7.0, 7.0), 5.0, 92.0)
-	var total_support: float = own + rival
-	var share: float = own / maxf(1.0, total_support)
-	var turnout := clampf(0.50 + approval / 500.0 + mood / 1000.0 + rng.randf_range(-0.06, 0.06), 0.30, 0.88)
-	var votes := int(round(100000.0 * turnout))
-	var own_votes := int(round(float(votes) * share))
-	var rival_votes: int = votes - own_votes
-	var won: bool = share > 0.5
+	var own_score := clampf(support * 0.65 + approval * 0.20 + base * 0.10 + mood * 0.05 + weather_effect - heat * 0.55, 2.0, 98.0)
+	var rival_name := str(rival_data.get("name", party_data.get("rival", "The rival")))
+	var rival_spend := int(rival_data.get("spend", 500))
+	var rival_respect := float(rival_data.get("respect", 42))
+	var rival_score := clampf(48.0 + rival_spend / 90.0 + rival_respect * 0.12 + rng.randf_range(-6.0, 6.0), 5.0, 95.0)
+	var total_votes := maxi(1, citizens)
+	var share := clampf(own_score / maxf(1.0, own_score + rival_score), 0.03, 0.97)
+	var own_votes := total_votes
+	var rival_votes := 0
+	if total_votes > 1:
+		own_votes = clampi(int(round(float(total_votes) * share)), 1, total_votes - 1)
+		rival_votes = total_votes - own_votes
+	var won: bool = own_votes > rival_votes
 	var seats: int = int(round(share * 100.0))
 	var lines: Array = []
-	lines.append("Turnout %d%%. %s %d votes, rival %d votes." % [int(round(turnout * 100.0)), party_data.get("name", "You"), own_votes, rival_votes])
+	lines.append("%d votes of %d citizens." % [total_votes, total_votes])
+	lines.append("%s %d votes, %s %d votes." % [party_data.get("name", "You"), own_votes, rival_name, rival_votes])
 	if won:
 		lines.append("You won with %d%% of the vote." % int(round(share * 100.0)))
 	else:
@@ -164,11 +197,13 @@ static func election_result(state: Dictionary, city: Dictionary, rng: RandomNumb
 		"won": won,
 		"own_votes": own_votes,
 		"rival_votes": rival_votes,
-		"total_votes": votes,
-		"turnout": snappedf(turnout, 0.001),
+		"total_votes": total_votes,
+		"citizens": total_votes,
+		"turnout": 1.0,
 		"share": snappedf(share, 0.001),
 		"seats": seats,
-		"rival_name": str(party_data.get("rival", "The rival")),
+		"rival_name": rival_name,
+		"rival_spend": rival_spend,
 		"weather": weather,
 		"lines": lines,
 	}

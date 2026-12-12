@@ -18,6 +18,7 @@ var world: Node = null
 var velocity := Vector2.ZERO
 var running := false
 var wet_weather := false
+var life: RefCounted = null
 
 var _moving := false
 var _walk_time := 0.0
@@ -52,15 +53,15 @@ func _process(delta: float) -> void:
 	if move.length() > 1.0:
 		move = move.normalized()
 	_moving = move.length() > 0.05
-	var life: RefCounted = GameState.life if GameState.life != null else null
+	var game_life := _game_life()
 	var factor := 1.0
-	if life != null:
-		factor = life.walk_factor()
+	if game_life != null:
+		factor = game_life.walk_factor()
 	if _moving:
 		_update_facing(move)
 		_walk_time += delta
 	var max_speed := SPEED * factor
-	if running and (life == null or life.can_run()):
+	if running and (game_life == null or game_life.can_run()):
 		max_speed *= RUN_MULT
 	if world != null and world.puddle_at(position):
 		max_speed *= 0.9
@@ -74,8 +75,8 @@ func _process(delta: float) -> void:
 	else:
 		velocity = velocity.move_toward(Vector2.ZERO, friction * delta)
 	_try_move(velocity * delta)
-	if running and _moving and life != null:
-		life.add_need("energy", -0.42 * delta)
+	if running and _moving and game_life != null:
+		game_life.add_need("energy", -0.42 * delta)
 	_jump_step(delta)
 	if _moving:
 		_step_timer -= delta
@@ -116,8 +117,16 @@ func _jump_step(delta: float) -> void:
 			landed_hard.emit(false)
 
 ## Main calls this from the jump button. Hold longer to jump higher.
+func _game_life() -> RefCounted:
+	if life != null:
+		return life
+	var state := get_node_or_null("/root/GameState")
+	if state != null:
+		life = state.life
+	return life
+
 func request_jump(hold: float = 0.2) -> void:
-	var life: RefCounted = GameState.life if GameState.life != null else null
+	var game_life := _game_life()
 	if _on_branch:
 		_on_branch = false
 		_fall_high = true
@@ -134,7 +143,7 @@ func request_jump(hold: float = 0.2) -> void:
 			_jump_vz = 0.0
 			_climb_wait = 1.2
 			return
-	if life != null and not life.can_jump():
+	if game_life != null and not game_life.can_jump():
 		return
 	if _jump_z <= 0.0:
 		_jump_vz = clampf(250.0 + hold * 120.0, 250.0, 390.0)

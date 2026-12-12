@@ -58,6 +58,17 @@ func save_game() -> bool:
 		life.population_data = population.to_dict()
 	return life.save_to(SAVE_PATH)
 
+## The player died. The child takes the family's money, home, work and name.
+func continue_as_heir() -> bool:
+	if not has_game or not life.has_heir():
+		return false
+	var result: Dictionary = life.continue_as_heir()
+	if not bool(result.get("ok", false)):
+		return false
+	save_game()
+	state_changed.emit()
+	return true
+
 func delete_save() -> void:
 	if FileAccess.file_exists(SAVE_PATH):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))

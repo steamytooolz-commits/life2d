@@ -29,7 +29,7 @@ func _run() -> void:
 		Economy.tick_day(state.life.city, state.life.day + i, RandomNumberGenerator.new(), state.life.weather)
 	main._open_phone()
 	await process_frame
-	for tab in ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Politics", "Economy", "Settings"]:
+	for tab in ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Politics", "Economy", "Dynasty", "Rivals", "Market", "Paper", "Settings"]:
 		main.phone._select(tab)
 		await process_frame
 		_check(main.phone, "phone " + tab)
@@ -47,10 +47,22 @@ func _run() -> void:
 	main.phone._select("Politics")
 	await process_frame
 	_check(main.phone, "phone politics in office")
-	state.life.political["stage"] = 6
+	state.life.political["stage"] = 8
 	main.phone._select("Politics")
 	await process_frame
 	_check(main.phone, "phone politics president")
+	main.phone._select("Dynasty")
+	await process_frame
+	_check(main.phone, "phone family tree")
+	main.phone._select("Rivals")
+	await process_frame
+	_check(main.phone, "phone rivals")
+	main.phone._select("Market")
+	await process_frame
+	_check(main.phone, "phone market power")
+	main.phone._select("Paper")
+	await process_frame
+	_check(main.phone, "phone town paper")
 	main.phone._select("Economy")
 	await process_frame
 	_check(main.phone, "phone economy with history")
@@ -141,6 +153,13 @@ func _run() -> void:
 	await process_frame
 	print("TRAVEL POS: ", main.player.position)
 	print("DAY: %d %s" % [state.life.day, state.life.clock_text()])
+
+	state.life.dead = true
+	state.life.death_cause = "Test old age"
+	main.death_screen.show_death(state.life)
+	await process_frame
+	_check(main.death_screen, "death and heir card")
+	print("HEIR BUTTON: %s" % str(state.life.has_heir()))
 	print("PROBLEMS: %d" % _problems)
 	quit()
 

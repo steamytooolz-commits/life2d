@@ -3,6 +3,7 @@ extends CanvasLayer
 
 signal new_life_pressed
 signal same_seed_pressed(seed_value: int)
+signal heir_pressed
 
 var _age_label: Label
 var _money_label: Label
@@ -12,6 +13,7 @@ var _seed_label: Label
 var _cause_label: Label
 var _themes_label: Label
 var _moments_box: VBoxContainer
+var _heir_button: Button
 var _seed_value := 0
 
 func _ready() -> void:
@@ -82,6 +84,23 @@ func _build() -> void:
 	_moments_box.add_theme_constant_override("separation", 2)
 	right.add_child(_moments_box)
 
+	_heir_button = Button.new()
+	_heir_button.text = "Play as your child"
+	_heir_button.custom_minimum_size = Vector2(0, 44)
+	_heir_button.add_theme_font_size_override("font_size", 18)
+	var heir_style := StyleBoxFlat.new()
+	heir_style.bg_color = Color("6a4a8a")
+	heir_style.set_corner_radius_all(8)
+	_heir_button.add_theme_stylebox_override("normal", heir_style)
+	var heir_hover: StyleBoxFlat = heir_style.duplicate()
+	heir_hover.bg_color = Color("8059a8")
+	_heir_button.add_theme_stylebox_override("hover", heir_hover)
+	_heir_button.add_theme_stylebox_override("pressed", heir_hover)
+	_heir_button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	_heir_button.add_theme_color_override("font_color", Color("f4f6f9"))
+	_heir_button.pressed.connect(func() -> void: heir_pressed.emit())
+	column.add_child(_heir_button)
+
 	var same_seed := Button.new()
 	same_seed.text = "Same seed again"
 	same_seed.custom_minimum_size = Vector2(0, 40)
@@ -124,6 +143,8 @@ func show_death(life: RefCounted) -> void:
 	_seed_value = int(life.seed)
 	_seed_label.text = "%d" % _seed_value
 	_cause_label.text = life.death_cause
+	_heir_button.visible = life.has_heir()
+	_heir_button.text = "Play as your child (generation %d)" % (life.dynasty_generation() + 1)
 	_themes_label.text = "Life themes: %s" % life.theme_text()
 	for child in _moments_box.get_children():
 		_moments_box.remove_child(child)

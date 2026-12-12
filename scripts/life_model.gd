@@ -22,7 +22,7 @@ const MIN_STAT := 0.0
 const MAX_STAT := 100.0
 const MAX_LOG := 10
 const MAX_MOMENTS := 10
-const SAVE_VERSION := 7
+const SAVE_VERSION := 8
 const PARENT_JOBS := ["Shop helper", "Factory worker", "Nurse", "Teacher", "Office clerk",
 	"Driver", "Cook", "Cleaner", "Guard", "Bank clerk"]
 const PARENT_TRAITS := ["kind", "greedy", "shy", "loud", "honest", "sneaky", "funny", "strict"]
@@ -187,10 +187,18 @@ var gig_active: Dictionary = {}
 var gig_kind_counts := {"ride": 0, "food": 0, "moving": 0, "cleaning": 0}
 
 # Politics. Campaign money is separate from the wallet.
-var goods_stock := {"bread": 0, "milk": 0, "coffee": 0}
+var goods_stock := {"bread": 0, "milk": 0, "coffee": 0, "tools": 0, "food": 0}
 var political: Dictionary = Politics.new_state()
 var political_funds := 0
 var political_record: Array[String] = []
+var town_citizens := 200
+
+# Piece 5: family, rivals, the town paper and market power.
+var dynasty: Dictionary = {}
+var rivals: Array[Dictionary] = []
+var paper: Dictionary = {}
+var shift_stolen_day := 0
+var shift_stolen_by := ""
 
 # Crime, the law and the body.
 var traits: Array = []
@@ -302,7 +310,13 @@ func start(player_name: String, family_background: String) -> void:
 	political = Politics.new_state()
 	political_funds = 0
 	political_record.clear()
-	goods_stock = {"bread": 0, "milk": 0, "coffee": 0}
+	town_citizens = 200
+	_reset_dynasty()
+	_reset_rivals()
+	_reset_paper()
+	shift_stolen_day = 0
+	shift_stolen_by = ""
+	goods_stock = {"bread": 0, "milk": 0, "coffee": 0, "tools": 0, "food": 0}
 	traits.clear()
 	stolen_goods.clear()
 	record.clear()
@@ -774,6 +788,8 @@ func shift_status() -> String:
 	var job: Dictionary = shift_today()
 	if job.is_empty():
 		return "No shift today."
+	if shift_stolen_day == day:
+		return "Your rival took this shift."
 	if shift_done:
 		return "Shift done for today."
 	return "Shift today at %02d:00 (%s)." % [int(job["start"]), JobCatalog.hours_label(job)]
@@ -813,6 +829,8 @@ func work_shift_at(place_kind: String, rng: RandomNumberGenerator) -> Dictionary
 		return {"ok": false, "reason": "You are not on the rota today."}
 	if place_kind != str(job["place"]):
 		return {"ok": false, "reason": "This is not your workplace."}
+	if shift_stolen_day == day:
+		return {"ok": false, "reason": "%s took your shift today. You get no pay for it." % shift_stolen_by}
 	if shift_done:
 		return {"ok": false, "reason": "You already worked today."}
 	if not Economy.job_open(city, str(job["id"])):
@@ -1472,6 +1490,25 @@ func political_days_to_election() -> int:
 func in_campaign() -> bool:
 	return political_stage() >= 1 and political_days_to_election() <= 28
 
+## One duty for the current office, once a day. Each office has its own work.
+func do_political_duty() -> Dictionary:
+	if political_stage() <= 0:
+		return {"ok": false, "reason": "Join a party first."}
+	if int(political.get("duty_day", 0)) == day:
+		return {"ok": false, "reason": "You already did your duty today."}
+	var stage := political_stage()
+	if get_need("energy") < 5.0:
+		return {"ok": false, "reason": "You are too tired for your duty."}
+	add_need("energy", -5.0)
+	political["duty_day"] = day
+	var approval_gain := 1.0 + float(stage) * 0.4
+	var support_gain := 0.5 if stage >= 2 else 0.0
+	political["approval"] = clampf(political_approval() + approval_gain, 0.0, 100.0)
+	political["support"] = clampf(political_support() + support_gain, 0.0, 100.0)
+	var text := "You did your duty: %s" % Politics.stage_duty(stage).to_lower()
+	add_log_line(text)
+	return {"ok": true, "reason": "%s Approval +%.0f." % [text, approval_gain]}
+
 func political_approval() -> float:
 	return float(political.get("approval", 50.0))
 
@@ -1649,19 +1686,21 @@ func hold_political_election(rng: RandomNumberGenerator = null, force: bool = fa
 		return {"ok": false, "reason": "Join a party first."}
 	if not force and day < int(political.get("election_day", 0)):
 		return {"ok": false, "reason": "Election day is day %d." % int(political["election_day"])}
-	var result: Dictionary = Politics.election_result(political, city, rng, weather)
+	var rival_data := _top_rival()
+	var result: Dictionary = Politics.election_result(political, city, rng, weather, town_citizens, rival_data)
 	var old_stage := stage
 	political["last_result"] = result
 	if bool(result["won"]):
-		var next_stage := mini(6, stage + 1)
+		var next_stage := mini(8, stage + 1)
 		political["stage"] = next_stage
 		political["approval"] = 55.0
 		political["support"] = 45.0
 		political["seats"] = int(result["seats"]) if next_stage >= 4 else 0
 		political["scandal_heat"] = maxf(0.0, political_heat() - 15.0)
 		political["election_day"] = day + 1460
-		political_record.append("Won the %s election on day %d." % [Politics.stage_name(next_stage), day])
-		add_moment("You became %s." % Politics.stage_name(next_stage))
+		political_record.append("Won the %s election on day %d with %d of %d votes." % [Politics.stage_name(next_stage), day, int(result["own_votes"]), int(result["total_votes"])])
+		add_moment("You became %s with %d votes of %d citizens." % [Politics.stage_name(next_stage), int(result["own_votes"]), int(result["total_votes"])])
+		_add_dynasty_office(Politics.stage_name(next_stage))
 	else:
 		political["election_day"] = day + 1460
 		political_record.append("Lost the election on day %d." % day)
@@ -1671,12 +1710,15 @@ func hold_political_election(rng: RandomNumberGenerator = null, force: bool = fa
 	var word := "won"
 	if not bool(result["won"]):
 		word = "lost"
-	CityState.add_news(city, day, "%s %s the election for %s." % [first_name, word, Politics.stage_name(political_stage()).to_lower()])
+	if not bool(result["won"]):
+		var rival_name := str(result.get("rival_name", "A rival"))
+		political_record.append("Lost to %s on day %d: %d votes to %d." % [rival_name, day, int(result["own_votes"]), int(result["rival_votes"])])
+	CityState.add_news(city, day, "%s %s the election for %s. %d votes of %d citizens." % [first_name, word, Politics.stage_name(political_stage()).to_lower(), int(result["own_votes"]), int(result["total_votes"])])
 	result["ok"] = true
 	result["old_stage"] = old_stage
 	result["new_stage"] = political_stage()
 	result["new_stage_name"] = political_stage_name()
-	if old_stage == 3:
+	if old_stage == 4:
 		result["seat_lines"] = Politics.seat_lines(float(result["share"]), political_party_name())
 	else:
 		result["seat_lines"] = []
@@ -1707,7 +1749,7 @@ func fall_from_power(reason: String) -> Dictionary:
 	return {"ok": true, "reason": "You fell from power. Your money and your record stay with you."}
 
 func pass_law(law_id: String) -> Dictionary:
-	if political_stage() < 2:
+	if political_stage() < 3:
 		return {"ok": false, "reason": "You need a council seat to pass a law."}
 	var data := Politics.law(law_id)
 	if data.is_empty():
@@ -1770,33 +1812,48 @@ func political_tick(rng: RandomNumberGenerator) -> Array:
 		return lines
 	var stage := political_stage()
 	var mood := float(city.get("public_mood", 50.0)) if not city.is_empty() else 50.0
-	political["approval"] = clampf(political_approval() + (mood - political_approval()) * 0.025, 0.0, 100.0)
+	var approval := political_approval()
+	approval += (mood - approval) * 0.025
+	# A job lifts approval. Joblessness and dear food pull it down.
+	if age >= ADULT_AGE:
+		approval += 0.20 if employed else -0.15
+	var bread_ratio := Economy.price(city, "bread") / maxf(0.01, Economy.base_price("bread"))
+	if bread_ratio > 1.3:
+		approval -= (bread_ratio - 1.3) * 1.8
+	elif bread_ratio < 0.9:
+		approval += 0.25
+	# The town paper already carried its own effect. A scandal is separate.
+	political["approval"] = clampf(approval, 0.0, 100.0)
 	political["scandal_heat"] = maxf(0.0, political_heat() - 0.7)
+	for line in _rival_tick(rng):
+		lines.append(line)
 	if political_days_to_election() == 28:
 		lines.append("The campaign period started. Election day is day %d." % int(political["election_day"]))
 	if political_days_to_election() == 0:
 		lines.append("Election day. Open Politics on your phone to vote.")
-	if stage >= 2 and int(political.get("bribe_offer", 0)) == 0 and rng.randf() < 0.012:
+	if stage >= 3 and int(political.get("bribe_offer", 0)) == 0 and rng.randf() < 0.012:
 		political["bribe_offer"] = 1
 		lines.append("A donor offered you $300 for a favour. Open Politics to answer.")
 	if stage >= 1 and int(political.get("donor_offer", 0)) == 0 and rng.randf() < 0.02:
 		political["donor_offer"] = 1
 		lines.append("A donor wants to help your campaign. Open Politics to answer.")
-	if stage >= 2 and political_heat() > 20.0 and int(political.get("rival_leak_day", 0)) != day and rng.randf() < 0.02:
+	if stage >= 3 and political_heat() > 20.0 and int(political.get("rival_leak_day", 0)) != day and rng.randf() < 0.02:
 		rival_leak()
 		lines.append("Your rival leaked a story about you.")
-	if stage >= 2 and political_heat() > 35.0 and rng.randf() < 0.01:
+	if stage >= 3 and political_heat() > 35.0 and rng.randf() < 0.01:
 		trigger_scandal("A reporter found an old payment")
 		lines.append("A scandal broke. Open Politics to answer the press.")
-	if stage >= 2 and political_approval() <= 4.0:
+	if stage >= 3 and political_approval() <= 4.0:
 		fall_from_power("Your approval fell to almost nothing.")
 		lines.append("You fell from power.")
 	return lines
 
 func political_snapshot() -> Dictionary:
+	var top_rival := _top_rival()
 	return {
 		"stage": political_stage(),
 		"stage_name": political_stage_name(),
+		"stage_duty": Politics.stage_duty(political_stage()),
 		"party": political_party_name(),
 		"party_id": str(political.get("party", "")),
 		"support": snappedf(political_support(), 0.1),
@@ -1808,9 +1865,16 @@ func political_snapshot() -> Dictionary:
 		"heat": snappedf(political_heat(), 0.1),
 		"seats": int(political.get("seats", 0)),
 		"laws": (political.get("laws", []) as Array).duplicate(),
+		"laws_count": (political.get("laws", []) as Array).size(),
+		"duty_done": int(political.get("duty_day", 0)) == day,
+		"town_citizens": town_citizens,
+		"rival_name": str(top_rival.get("name", "No rival")),
+		"rival_spend": int(top_rival.get("spend", 0)),
+		"rival_respect": int(top_rival.get("respect", 0)),
+		"rival_anger": int(top_rival.get("anger", 0)),
 		"bribe_offer": int(political.get("bribe_offer", 0)) == 1,
 		"donor_offer": int(political.get("donor_offer", 0)) == 1,
-		"next_stage": Politics.stage_name(mini(6, political_stage() + 1)),
+		"next_stage": Politics.stage_name(mini(8, political_stage() + 1)),
 		"last_result": (political.get("last_result", {}) as Dictionary).duplicate(true),
 	}
 
@@ -1828,10 +1892,20 @@ func economy_snapshot() -> Dictionary:
 		"history": Economy.history(city).duplicate(true),
 		"drivers": Economy.driver_text(city),
 		"stock": goods_stock.duplicate(),
+		"paper": (paper.get("stories", []) as Array).duplicate(true),
 	}
 
 func economy_good_price(good_id: String) -> int:
 	return Economy.price_int(city, good_id)
+
+## Keeps the market aware of what the player stores at home.
+func _sync_stock_holding() -> void:
+	Economy.ensure(city)
+	var economy: Dictionary = city["economy"]
+	var held := {}
+	for key in goods_stock:
+		held[key] = int(goods_stock[key])
+	economy["player_stock"] = held
 
 ## Buy at today's price and keep it at home. Sell when the price is higher.
 func buy_good_stock(good_id: String, count: int = 1) -> Dictionary:
@@ -1841,12 +1915,13 @@ func buy_good_stock(good_id: String, count: int = 1) -> Dictionary:
 	var cost := price * count
 	if money < cost:
 		return {"ok": false, "reason": "You need $%d." % cost}
-	if int(goods_stock[good_id]) + count > 20:
+	if int(goods_stock[good_id]) + count > 50:
 		return {"ok": false, "reason": "You have no room for more."}
 	money -= cost
 	goods_stock[good_id] = int(goods_stock[good_id]) + count
+	_move_market_with_stock(good_id, count, true)
 	add_log_line("You stored %d %s for $%d." % [count, good_id, cost])
-	return {"ok": true, "reason": "You bought %d %s at $%d each." % [count, good_id, price]}
+	return {"ok": true, "reason": "You bought %d %s at $%d each. Your stock moves the market." % [count, good_id, price]}
 
 func sell_good_stock(good_id: String, count: int = 1) -> Dictionary:
 	if not goods_stock.has(good_id) or int(goods_stock[good_id]) < count:
@@ -1855,8 +1930,345 @@ func sell_good_stock(good_id: String, count: int = 1) -> Dictionary:
 	goods_stock[good_id] = int(goods_stock[good_id]) - count
 	var earned := price * count
 	money += earned
+	_move_market_with_stock(good_id, count, false)
 	add_log_line("You sold %d %s for $%d." % [count, good_id, earned])
 	return {"ok": true, "reason": "You sold %d %s at $%d each." % [count, good_id, price]}
+
+## The player is a real buyer. A big holding takes goods off the market.
+func _move_market_with_stock(good_id: String, count: int, bought: bool) -> void:
+	Economy.ensure(city)
+	var economy: Dictionary = city["economy"]
+	var goods: Dictionary = economy["goods"]
+	if not goods.has(good_id):
+		return
+	var state: Dictionary = goods[good_id]
+	if bought:
+		state["demand"] = clampf(float(state["demand"]) + float(count) * 1.2, 1.0, 120.0)
+		state["price"] = float(state["price"]) * (1.0 + 0.012 * float(count))
+	else:
+		state["supply"] = clampf(float(state["supply"]) + float(count) * 1.2, 1.0, 120.0)
+		state["price"] = float(state["price"]) * maxf(0.60, 1.0 - 0.012 * float(count))
+	var held := {}
+	for key in goods_stock:
+		held[key] = int(goods_stock[key])
+	economy["player_stock"] = held
+	Economy._refresh_rates(city)
+
+# ---------------------------------------------------------------- dynasty, rivals and the paper
+
+func _reset_dynasty() -> void:
+	dynasty = {
+		"family_name": "Bell",
+		"generation": 2,
+		"members": [
+			{"name": "Mara Bell", "gen": 0, "relation": "Grandparent", "born_day": -25550,
+				"died_day": -3650, "job": "Retired teacher", "office": "", "money": 0,
+				"reputation": 55, "alive": false},
+			{"name": "Dora Bell", "gen": 1, "relation": "Parent", "born_day": -14600,
+				"died_day": 0, "job": "Nurse", "office": "Council member", "money": 2400,
+				"reputation": 61, "alive": true},
+			{"name": first_name + " Bell", "gen": 2, "relation": "You", "born_day": 0,
+				"died_day": 0, "job": job, "office": "", "money": money,
+				"reputation": reputation, "alive": true},
+		],
+	}
+
+func _current_member() -> Dictionary:
+	var members: Array = dynasty.get("members", [])
+	var generation := int(dynasty.get("generation", 0))
+	for i in range(members.size() - 1, -1, -1):
+		var member: Dictionary = members[i]
+		if int(member.get("gen", -1)) == generation:
+			return member
+	if not members.is_empty():
+		return members[members.size() - 1]
+	return {}
+
+func _add_dynasty_office(office: String) -> void:
+	var member := _current_member()
+	if member.is_empty():
+		return
+	member["office"] = office
+	member["reputation"] = reputation
+	member["money"] = money
+
+func family_tree() -> Array:
+	return (dynasty.get("members", []) as Array).duplicate(true)
+
+func dynasty_generation() -> int:
+	return int(dynasty.get("generation", 0))
+
+func has_heir() -> bool:
+	return dead and not dynasty.is_empty() and dynasty_generation() >= 0
+
+func _heir_name() -> String:
+	var names := ["Sam", "Nora", "Leo", "Ada", "Finn", "Iris", "Owen", "June"]
+	var index := maxi(0, dynasty_generation() - 1) % names.size()
+	return str(names[index])
+
+## The child takes the money, the home, the job level and the reputation.
+func continue_as_heir() -> Dictionary:
+	if not dead:
+		return {"ok": false, "reason": "You are still alive."}
+	if dynasty.is_empty():
+		_reset_dynasty()
+	var parent := _current_member()
+	if not parent.is_empty():
+		parent["alive"] = false
+		parent["died_day"] = day
+		parent["job"] = job
+		parent["money"] = money
+		parent["reputation"] = reputation
+		parent["office"] = political_stage_name() if political_stage() > 0 else str(parent.get("office", ""))
+	var inherited_money := money
+	var inherited_home := home
+	var inherited_home_kind := home_kind
+	var inherited_rent := rent
+	var inherited_mortgage := mortgage_left
+	var inherited_job := job
+	var inherited_employed := employed
+	var inherited_career := career_id
+	var inherited_salary := salary
+	var inherited_promotions := promotions
+	var inherited_job_difficulty := job_difficulty
+	var inherited_rep := reputation
+	var inherited_bank := bank
+	var generation := dynasty_generation() + 1
+	var child_name := _heir_name()
+	dynasty["generation"] = generation
+	var members: Array = dynasty["members"]
+	members.append({"name": child_name + " " + str(dynasty.get("family_name", "Bell")),
+		"gen": generation, "relation": "Child", "born_day": -18 * 365, "died_day": 0,
+		"job": inherited_job, "office": "", "money": inherited_money,
+		"reputation": inherited_rep, "alive": true})
+	dynasty["members"] = members
+	first_name = child_name
+	age = 18
+	dead = false
+	death_cause = ""
+	money = inherited_money
+	bank = inherited_bank
+	home = inherited_home
+	home_kind = inherited_home_kind
+	rent = inherited_rent
+	mortgage_left = inherited_mortgage
+	job = inherited_job
+	employed = inherited_employed
+	career_id = inherited_career
+	salary = inherited_salary
+	promotions = inherited_promotions
+	job_difficulty = inherited_job_difficulty
+	reputation = inherited_rep
+	_reset_stats()
+	stats["health"] = 88.0
+	stats["happiness"] = 65.0
+	stats["smarts"] = 55.0
+	set_need("energy", 100.0)
+	set_need("hunger", 90.0)
+	set_need("hygiene", 100.0)
+	set_need("fun", 70.0)
+	set_need("thirst", 100.0)
+	political = Politics.new_state()
+	political_funds = 0
+	political_record.clear()
+	next_birthday_day = day + 365
+	shift_day = day
+	shift_done = true
+	_begin_shift_day()
+	add_log_line("You are %s. You inherited your family's money, home and work." % first_name)
+	add_moment("A new generation began: %s." % first_name)
+	return {"ok": true, "reason": "You play as %s, generation %d. Money $%d, home %s, job %s, reputation %d." % [first_name, generation, money, home, job, reputation]}
+
+func _reset_rivals() -> void:
+	rivals.clear()
+	for item in Politics.RIVALS:
+		rivals.append({
+			"name": str(item["name"]),
+			"party": str(item["party"]),
+			"respect": int(item["respect"]),
+			"anger": int(item["anger"]),
+			"spend": int(item["spend"]),
+			"last_day": 0,
+			"wins": 0,
+			"exposed": false,
+			"story": "Waiting for a chance.",
+		})
+
+func rival_snapshot() -> Array:
+	return rivals.duplicate(true)
+
+func rival_by_name(rival_name: String) -> Dictionary:
+	for rival in rivals:
+		if str(rival["name"]) == rival_name:
+			return rival
+	return {}
+
+func _top_rival() -> Dictionary:
+	var best := {}
+	var best_score := -9999.0
+	for rival in rivals:
+		var score := float(rival.get("respect", 0)) + float(rival.get("spend", 0)) / 180.0
+		if score > best_score:
+			best_score = score
+			best = rival
+	return best
+
+## Rivals act on their own. They spread rumours, take a shift or spend on a campaign.
+func _rival_tick(rng: RandomNumberGenerator) -> Array:
+	var lines: Array = []
+	for rival in rivals:
+		if day - int(rival.get("last_day", 0)) < 3:
+			continue
+		if rng.randf() > 0.35:
+			continue
+		rival["last_day"] = day
+		var rival_name := str(rival["name"])
+		var roll := rng.randi_range(0, 2)
+		if roll == 0:
+			rival["anger"] = mini(100, int(rival["anger"]) + 2)
+			rival["respect"] = maxi(0, int(rival["respect"]) - 1)
+			political["approval"] = clampf(political_approval() - 2.0, 0.0, 100.0)
+			reputation = maxi(0, reputation - 2)
+			rival["story"] = "Spread a rumour about %s." % first_name
+			CityState.add_news(city, day, "%s spread a rumour about %s." % [rival_name, first_name])
+			lines.append("%s spread a rumour about you. Approval fell." % rival_name)
+		elif roll == 1 and employed and shift_day == day and not shift_done:
+			shift_done = true
+			shift_stolen_day = day
+			shift_stolen_by = rival_name
+			rival["anger"] = mini(100, int(rival["anger"]) + 1)
+			rival["story"] = "Took %s's work shift." % first_name
+			CityState.add_news(city, day, "%s took %s's work shift today." % [rival_name, first_name])
+			lines.append("%s took your shift today. No pay for that shift." % rival_name)
+		else:
+			rival["spend"] = int(rival["spend"]) + 120
+			rival["respect"] = mini(100, int(rival["respect"]) + 1)
+			rival["story"] = "Campaigning with $%d." % int(rival["spend"])
+			lines.append("%s is campaigning and spending money." % rival_name)
+	return lines
+
+func help_rival(rival_name: String) -> Dictionary:
+	var rival := rival_by_name(rival_name)
+	if rival.is_empty():
+		return {"ok": false, "reason": "There is no such rival."}
+	if money < 200:
+		return {"ok": false, "reason": "You need $200 to help."}
+	money -= 200
+	rival["respect"] = mini(100, int(rival["respect"]) + 10)
+	rival["anger"] = maxi(0, int(rival["anger"]) - 8)
+	rival["story"] = "%s helped me with $200." % first_name
+	political["approval"] = clampf(political_approval() + 1.0, 0.0, 100.0)
+	add_log_line("You helped %s. Respect rose." % rival_name)
+	return {"ok": true, "reason": "You gave %s $200. Respect %d, anger %d." % [rival_name, int(rival["respect"]), int(rival["anger"])]}
+
+func expose_rival(rival_name: String, rng: RandomNumberGenerator = null) -> Dictionary:
+	var rival := rival_by_name(rival_name)
+	if rival.is_empty():
+		return {"ok": false, "reason": "There is no such rival."}
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.seed = seed + day * 41 + rival_name.length()
+	if money < 150:
+		return {"ok": false, "reason": "You need $150 to dig for a story."}
+	money -= 150
+	var chance := 0.55 + float(rival.get("anger", 0)) / 400.0
+	if rng.randf() < chance:
+		rival["respect"] = maxi(0, int(rival["respect"]) - 15)
+		rival["anger"] = mini(100, int(rival["anger"]) + 20)
+		rival["exposed"] = true
+		rival["story"] = "%s exposed something about me." % first_name
+		political["approval"] = clampf(political_approval() + 3.0, 0.0, 100.0)
+		reputation = mini(100, reputation + 2)
+		add_log_line("You exposed %s." % rival_name)
+		return {"ok": true, "success": true, "reason": "The story held. %s lost respect. Approval rose." % rival_name}
+	rival["anger"] = mini(100, int(rival["anger"]) + 10)
+	political["approval"] = clampf(political_approval() - 2.0, 0.0, 100.0)
+	rival["story"] = "%s tried to expose me and failed." % first_name
+	return {"ok": true, "success": false, "reason": "The story failed. %s is angry now." % rival_name}
+
+func _reset_paper() -> void:
+	paper = {"stories": [], "last_day": 0, "suppressed_until": 0}
+
+func paper_snapshot() -> Array:
+	return (paper.get("stories", []) as Array).duplicate(true)
+
+func _add_paper_story(headline: String, text: String, tone: int) -> void:
+	var stories: Array = paper.get("stories", [])
+	stories.append({"day": day, "headline": headline, "text": text, "tone": tone})
+	while stories.size() > 12:
+		stories.remove_at(0)
+	paper["stories"] = stories
+
+## One weekly paper built from real events. It names the player.
+func _paper_tick(rng: RandomNumberGenerator) -> void:
+	if int(paper.get("last_day", 0)) == day:
+		return
+	if day % 7 != 0:
+		return
+	paper["last_day"] = day
+	if int(paper.get("suppressed_until", 0)) >= day:
+		_add_paper_story("A quiet week for %s" % first_name,
+			"The editor held a story about %s. No new story ran this week." % first_name, 0)
+		return
+	var tone := 1
+	var headline := "%s lives a quiet week" % first_name
+	var text := "%s went to work, came home and met neighbours. The town has little news." % first_name
+	var bread := Economy.price(city, "bread")
+	var bread_base := Economy.base_price("bread")
+	if political.get("scandal_heat", 0.0) > 25.0:
+		tone = -6
+		headline = "Questions follow %s" % first_name
+		text = "The town paper asked %s about a payment. The story is not closed." % first_name
+	elif last_crime != "" and wanted > 0:
+		tone = -5
+		headline = "%s named in a crime report" % first_name
+		text = "People saw %s near a %s. The police want a word." % [first_name, last_crime]
+	elif bread > bread_base * 1.35:
+		tone = -4
+		headline = "Bread at $%d: %s under pressure" % [int(round(bread)), first_name]
+		text = "A loaf costs $%d today. Shoppers blame the people in charge, including %s." % [int(round(bread)), first_name]
+	elif political_days_to_election() <= 28 and political_stage() > 0:
+		tone = 2
+		headline = "%s takes the campaign to the streets" % first_name
+		text = "%s spoke to voters this week. The election is on day %d." % [first_name, int(political.get("election_day", day))]
+	elif not political_record.is_empty():
+		var last_line := str(political_record[political_record.size() - 1])
+		tone = 3 if last_line.begins_with("Won") else -2
+		headline = "%s: %s" % [first_name, last_line]
+		text = "The town paper reports: %s" % last_line
+	elif int(_top_rival().get("anger", 0)) > 40:
+		tone = -3
+		var rival_name := str(_top_rival().get("name", "A rival"))
+		headline = "%s and %s clash in the street" % [first_name, rival_name]
+		text = "%s said hard words about %s. People took sides." % [rival_name, first_name]
+	elif bread < bread_base * 0.85:
+		tone = 3
+		headline = "Cheap bread, good week for %s" % first_name
+		text = "Bread costs $%d. Families have more left in the purse." % int(round(bread))
+	_add_paper_story(headline, text, tone)
+	political["approval"] = clampf(political_approval() + float(tone), 0.0, 100.0)
+	reputation = clampi(reputation + int(sign(float(tone))) * 2, 0, 100)
+	CityState.add_news(city, day, "Town paper: %s" % headline)
+	add_log_line("The town paper wrote: %s" % headline)
+
+## Pay to hold one story. The payment can fail and become a bigger story.
+func pay_journalist(rng: RandomNumberGenerator = null) -> Dictionary:
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.seed = seed + day * 53 + int(political_heat())
+	if money < 300:
+		return {"ok": false, "reason": "You need $300 for the journalist."}
+	money -= 300
+	var chance := 0.72 - political_heat() / 200.0
+	if rng.randf() < chance:
+		paper["suppressed_until"] = day + 7
+		add_log_line("You paid a journalist to hold a story.")
+		return {"ok": true, "success": true, "reason": "The journalist held the story for one week."}
+	trigger_scandal("The journalist took your $300 and printed a bigger story")
+	_add_paper_story("%s tried to bury a story" % first_name,
+		"The payment became the story. %s has questions to answer." % first_name, -8)
+	political["approval"] = clampf(political_approval() - 6.0, 0.0, 100.0)
+	return {"ok": true, "success": false, "reason": "The payment failed. The story is bigger now."}
 
 # ---------------------------------------------------------------- people
 
@@ -2091,11 +2503,16 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 	minutes = 7.0 * 60.0
 	refresh_job_list()
 	_begin_shift_day()
+	_sync_stock_holding()
 	var market_news: Array = CityState.tick_day(city, day, rng, reputation, null, weather)
 	for line in market_news:
 		summary["lines"].append(str(line))
-	for line in political_tick(rng):
+	# Politics and the paper use their own dice, so the market keeps its path.
+	var social_rng := RandomNumberGenerator.new()
+	social_rng.seed = seed + day * 97 + 5
+	for line in political_tick(social_rng):
 		summary["lines"].append(str(line))
+	_paper_tick(social_rng)
 	set_need("energy", 100.0)
 	add_need("hunger", -12.0)
 	add_need("hygiene", -8.0)
@@ -2168,6 +2585,14 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 		_drift_stats(rng)
 		summary["lines"].append("Happy birthday! You are %d." % age)
 		add_log_line("You turned %d." % age)
+		if age >= 70:
+			var old_age_chance := clampf(float(age - 65) * 0.02, 0.0, 1.0)
+			if age >= 100 or rng.randf() < old_age_chance:
+				die("Old age ended your life at %d." % age)
+				summary["lines"].append("You died at %d. Your family can carry on." % age)
+				summary["left"] = money
+				last_day = summary
+				return summary
 		if age == ADULT_AGE:
 			summary["lines"].append("You are an adult now.")
 			unlock("Adult life")
@@ -2372,6 +2797,7 @@ func top_moments() -> Array[String]:
 # ---------------------------------------------------------------- save and load
 
 func to_dict() -> Dictionary:
+	_sync_stock_holding()
 	return {
 		"version": SAVE_VERSION,
 		"first_name": first_name,
@@ -2385,7 +2811,7 @@ func to_dict() -> Dictionary:
 		"log_lines": log_lines.duplicate(),
 		"moments": moments.duplicate(),
 		"grade": grade,
-		"grade_points": grade_points,
+		"grade_points": snappedf(grade_points, 0.0001),
 		"school_choice": school_choice,
 		"in_college": in_college,
 		"college_years": college_years,
@@ -2451,6 +2877,12 @@ func to_dict() -> Dictionary:
 		"political": political.duplicate(true),
 		"political_funds": political_funds,
 		"political_record": political_record.duplicate(),
+		"town_citizens": town_citizens,
+		"dynasty": dynasty.duplicate(true),
+		"rivals": rivals.duplicate(true),
+		"paper": paper.duplicate(true),
+		"shift_stolen_day": shift_stolen_day,
+		"shift_stolen_by": shift_stolen_by,
 		"traits": traits.duplicate(),
 		"stolen_goods": stolen_goods.duplicate(),
 		"record": record.duplicate(),
@@ -2695,7 +3127,7 @@ func from_dict(data: Dictionary) -> void:
 	if forecast.is_empty():
 		forecast = Weather.forecast(seed, day, weather)
 	# Politics and the free market arrived in version 7.
-	goods_stock = {"bread": 0, "milk": 0, "coffee": 0}
+	goods_stock = {"bread": 0, "milk": 0, "coffee": 0, "tools": 0, "food": 0}
 	var saved_stock: Variant = data.get("goods_stock", {})
 	if typeof(saved_stock) == TYPE_DICTIONARY:
 		for stock_key in goods_stock.keys():
@@ -2707,7 +3139,7 @@ func from_dict(data: Dictionary) -> void:
 		for key in political.keys():
 			if (saved_politics as Dictionary).has(key):
 				political[key] = (saved_politics as Dictionary)[key]
-	for int_key in ["stage", "election_day", "campaign_actions", "ads", "doors", "seats", "donors", "bribe_offer", "donor_offer", "rival_leak_day", "scandal_day"]:
+	for int_key in ["stage", "election_day", "campaign_actions", "ads", "doors", "seats", "donors", "bribe_offer", "donor_offer", "rival_leak_day", "scandal_day", "duty_day"]:
 		if political.has(int_key):
 			political[int_key] = int(political[int_key])
 	for float_key in ["support", "approval", "scandal_heat"]:
@@ -2717,6 +3149,52 @@ func from_dict(data: Dictionary) -> void:
 	political_record.clear()
 	for record_line in data.get("political_record", []):
 		political_record.append(str(record_line))
+	town_citizens = maxi(1, int(data.get("town_citizens", 200)))
+	shift_stolen_day = int(data.get("shift_stolen_day", 0))
+	shift_stolen_by = str(data.get("shift_stolen_by", ""))
+	_reset_dynasty()
+	var saved_dynasty: Variant = data.get("dynasty", {})
+	if typeof(saved_dynasty) == TYPE_DICTIONARY and not (saved_dynasty as Dictionary).is_empty():
+		dynasty = (saved_dynasty as Dictionary).duplicate(true)
+		dynasty["generation"] = int(dynasty.get("generation", 2))
+		var saved_members: Array = dynasty.get("members", [])
+		for i in range(saved_members.size()):
+			if typeof(saved_members[i]) != TYPE_DICTIONARY:
+				continue
+			var member: Dictionary = saved_members[i]
+			for number_key in ["gen", "born_day", "died_day", "money", "reputation"]:
+				if member.has(number_key):
+					member[number_key] = int(member[number_key])
+			member["alive"] = bool(member.get("alive", false))
+		dynasty["members"] = saved_members
+	_reset_rivals()
+	var saved_rivals: Variant = data.get("rivals", [])
+	if typeof(saved_rivals) == TYPE_ARRAY and not (saved_rivals as Array).is_empty():
+		rivals.clear()
+		for raw_rival in saved_rivals:
+			if typeof(raw_rival) != TYPE_DICTIONARY:
+				continue
+			var rival: Dictionary = (raw_rival as Dictionary).duplicate(true)
+			for key in ["respect", "anger", "spend", "last_day", "wins"]:
+				if rival.has(key):
+					rival[key] = int(rival[key])
+			rival["exposed"] = bool(rival.get("exposed", false))
+			rivals.append(rival)
+	_reset_paper()
+	var saved_paper: Variant = data.get("paper", {})
+	if typeof(saved_paper) == TYPE_DICTIONARY:
+		paper = (saved_paper as Dictionary).duplicate(true)
+		paper["last_day"] = int(paper.get("last_day", 0))
+		paper["suppressed_until"] = int(paper.get("suppressed_until", 0))
+		var stories: Array = paper.get("stories", [])
+		for i in range(stories.size()):
+			if typeof(stories[i]) != TYPE_DICTIONARY:
+				continue
+			var story: Dictionary = stories[i]
+			story["day"] = int(story.get("day", 0))
+			story["tone"] = int(story.get("tone", 0))
+		paper["stories"] = stories
+	_sync_stock_holding()
 	if loaded_version < 7:
 		political["election_day"] = day + 28 if political_stage() == 1 else int(political.get("election_day", 0))
 		Economy.ensure(city)

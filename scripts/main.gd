@@ -75,6 +75,7 @@ func _ready() -> void:
 
 	player = PlayerScene.instantiate()
 	player.world = city
+	player.life = GameState.life
 	add_child(player)
 	player.position = city.start_position()
 	player.landed_hard.connect(_on_landed)
@@ -173,6 +174,7 @@ func _ready() -> void:
 	add_child(death_screen)
 	death_screen.new_life_pressed.connect(_on_new_life)
 	death_screen.same_seed_pressed.connect(_on_same_seed)
+	death_screen.heir_pressed.connect(_on_heir)
 
 	_apply_people()
 	if GameState.life.dead:
@@ -215,7 +217,8 @@ func _process(delta: float) -> void:
 		city.night_alpha = (7.0 - hour_float) / 2.0
 	else:
 		city.night_alpha = 0.0
-	player.input_vector = controls.get_vector()
+	var joy_vector: Vector2 = controls.get_vector()
+	player.input_vector = joy_vector if joy_vector.length() > 0.05 else _keyboard_vector()
 	player.wet_weather = bool(WeatherData.is_wet(str(GameState.life.weather)))
 	player.running = hud.is_running() and GameState.life.can_run()
 	hud.set_stamina(GameState.life.get_need("energy"), hud.is_running())
@@ -232,6 +235,19 @@ func _process(delta: float) -> void:
 		camera.offset = Vector2(randf_range(-3, 3), randf_range(-3, 3)) * _chase_shake
 	else:
 		camera.offset = Vector2.ZERO
+
+## Desktop keys still walk the same player as the touch stick.
+func _keyboard_vector() -> Vector2:
+	var move := Vector2.ZERO
+	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
+		move.x -= 1.0
+	if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT):
+		move.x += 1.0
+	if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):
+		move.y -= 1.0
+	if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
+		move.y += 1.0
+	return move.normalized() if move.length() > 1.0 else move
 
 func _on_weather_changed() -> void:
 	var weather := str(GameState.life.weather)
@@ -451,6 +467,7 @@ func _setup_population() -> void:
 	if not GameState.life.population_data.is_empty():
 		population.from_dict(GameState.life.population_data)
 	GameState.population = population
+	GameState.life.town_citizens = maxi(1, population.people.size())
 	_sim_rng.seed = GameState.life.seed * 31 + 7
 
 ## Only a few people get a node. The others live on the cheap simulation.
@@ -556,7 +573,7 @@ func _greet(person: Node) -> void:
 	if person.person_id < 0 or population == null:
 		return
 	var talk: Dictionary = population.talk(person.person_id, GameState.life.first_name,
-			GameState.life.job, GameState.life.day)
+			GameState.life.job, GameState.life.day, GameState.life.reputation)
 	if GameState.life.friendship_of(person.person_name) == 0:
 		GameState.life.add_contact(person.person_name, person.job_name,
 				str(person.home_building.get("name", "Home")))
@@ -656,6 +673,13 @@ func _travel(district_id: String) -> void:
 func _show_death() -> void:
 	get_tree().paused = true
 	death_screen.show_death(GameState.life)
+
+func _on_heir() -> void:
+	if not GameState.continue_as_heir():
+		return
+	death_screen.visible = false
+	get_tree().paused = false
+	get_tree().reload_current_scene()
 
 func _on_new_life() -> void:
 	GameState.delete_save()

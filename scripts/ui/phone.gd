@@ -16,7 +16,8 @@ const Gigs = preload("res://data/gigs.gd")
 const Weather = preload("res://data/weather.gd")
 const LifeModel = preload("res://scripts/life_model.gd")
 const Politics = preload("res://data/politics.gd")
-const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Politics", "Economy", "Settings"]
+const Economy = preload("res://data/economy.gd")
+const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Politics", "Economy", "Dynasty", "Rivals", "Market", "Paper", "Settings"]
 
 class EconomyChart extends Control:
 	var points: Array = []
@@ -194,6 +195,14 @@ func _select(tab_name: String) -> void:
 			_show_politics()
 		"Economy":
 			_show_economy()
+		"Dynasty":
+			_show_dynasty()
+		"Rivals":
+			_show_rivals()
+		"Market":
+			_show_market()
+		"Paper":
+			_show_paper()
 		"Settings":
 			_show_settings()
 
@@ -504,15 +513,22 @@ func _show_politics() -> void:
 			_button(_content, "Join the %s - %s" % [str(party["name"]), str(party["idea"])],
 				func() -> void: _do_join_party(party_id), Color(str(party["colour"])))
 		return
+	_row(_content, "Office", str(snap["stage_name"]))
 	_row(_content, "Party", str(snap["party"]))
-	_row(_content, "Rival", str(Politics.party(str(snap["party_id"])).get("rival", "No rival")))
-	_row(_content, "Support", "%d%%" % int(snap["support"]))
 	_row(_content, "Approval", "%d%%" % int(snap["approval"]))
+	_row(_content, "Support", "%d%%" % int(snap["support"]))
+	_row(_content, "Top rival", "%s (%d respect, %d anger)" % [str(snap["rival_name"]), int(snap["rival_respect"]), int(snap["rival_anger"])])
+	_row(_content, "Rival spending", "$%d" % int(snap["rival_spend"]))
+	_row(_content, "Town voters", "%d citizens" % int(snap["town_citizens"]))
 	_row(_content, "Campaign money", "$%d" % int(snap["funds"]))
 	_row(_content, "Scandal heat", "%d%%" % int(snap["heat"]))
-	_row(_content, "Election", "day %d (%d days)" % [int(snap["election_day"]), int(snap["days_to_election"])])
+	_row(_content, "Next election", "day %d (%d days)" % [int(snap["election_day"]), int(snap["days_to_election"])])
+	_row(_content, "Laws passed", "%d" % int(snap["laws_count"]))
 	if int(snap["seats"]) > 0:
 		_row(_content, "Seats", "%d of 100" % int(snap["seats"]))
+	panel_stub_note("Your duty: " + str(snap["stage_duty"]))
+	if not bool(snap["duty_done"]):
+		_button(_content, "Do your duty today", _do_duty, Color("2f4763"))
 	panel_stub_note(str(Politics.STAGE_RULES[clampi(int(snap["stage"]), 0, Politics.STAGE_RULES.size() - 1)]))
 	if bool(snap["bribe_offer"]):
 		panel_stub_note("A donor offers $300 for your own pocket. Political money stays separate.")
@@ -548,7 +564,7 @@ func _show_politics() -> void:
 			_label(_content, str(line), 16, Color("c9d1db"))
 		for line in result.get("seat_lines", []):
 			_label(_content, str(line), 16, Color("c9d1db"))
-	if int(snap["stage"]) >= 2:
+	if int(snap["stage"]) >= 3:
 		panel_stub_heading("Laws")
 		panel_stub_note("Each law changes the city. Every law has winners and losers.")
 		var laws: Array = snap["laws"]
@@ -561,6 +577,64 @@ func _show_politics() -> void:
 					func() -> void: _do_law(law_id), Color("2f4763"))
 	if int(snap["stage"]) > 1:
 		_button(_content, "Step down one step", _do_step_down, Color("6b3535"))
+
+func _show_dynasty() -> void:
+	if not _notice.is_empty():
+		_label(_content, _notice, 16, Color("c9d1db"))
+	panel_stub_heading("Family tree - generation %d" % int(life.dynasty_generation()))
+	panel_stub_note("Your child takes your money, home, job level and reputation. The family goes on.")
+	for member in life.family_tree():
+		var alive := "alive" if bool(member.get("alive", false)) else "dead"
+		var office := str(member.get("office", ""))
+		var office_text := office if office != "" else "no office"
+		_row(_content, "Gen %d %s" % [int(member.get("gen", 0)), str(member.get("relation", "Family"))],
+			"%s - %s - %s" % [str(member.get("name", "")), office_text, alive])
+	if life.dead:
+		panel_stub_note("Your life has ended. Your child can carry the family name.")
+		_button(_content, "Play as your child", _do_heir, Color("2f6d4a"))
+
+func _show_rivals() -> void:
+	if not _notice.is_empty():
+		_label(_content, _notice, 16, Color("c9d1db"))
+	panel_stub_heading("Three rivals")
+	panel_stub_note("They act on their own. Help them to cool anger, or dig for a story to expose them.")
+	for rival in life.rival_snapshot():
+		var rival_name := str(rival.get("name", "Rival"))
+		_row(_content, rival_name, "respect %d, anger %d" % [int(rival.get("respect", 0)), int(rival.get("anger", 0))])
+		_label(_content, str(rival.get("story", "")), 16, Color("9aa3b0"))
+		_button(_content, "Help %s ($200)" % rival_name, func() -> void: _do_rival(rival_name, "help"), Color("2f6d4a"))
+		_button(_content, "Expose %s ($150)" % rival_name, func() -> void: _do_rival(rival_name, "expose"), Color("6b3535"))
+
+func _show_market() -> void:
+	if not _notice.is_empty():
+		_label(_content, _notice, 16, Color("c9d1db"))
+	panel_stub_heading("Market power")
+	panel_stub_note("Buy low and hold. Your stock takes goods off the shelf and moves the price. Sell at the top.")
+	for good_id in ["bread", "tools", "food"]:
+		var key := str(good_id)
+		var price: int = life.economy_good_price(key)
+		var held: int = int(life.goods_stock.get(key, 0))
+		var trend: String = Economy.change_text(life.city, key)
+		_row(_content, "%s $%d" % [key.capitalize(), price], "held %d, %s %s" % [held, Economy.arrow(life.city, key), trend])
+		_button(_content, "Buy 1 for $%d" % price, func() -> void: _do_stock(key, true), Color("2f6d4a"))
+		_button(_content, "Sell 1 for $%d" % price, func() -> void: _do_stock(key, false), Color("6b5a35"))
+	panel_stub_note("You can hold up to 50 of each good. A shortage you cause can raise the price for everyone.")
+
+func _show_paper() -> void:
+	if not _notice.is_empty():
+		_label(_content, _notice, 16, Color("c9d1db"))
+	panel_stub_heading("The town paper")
+	panel_stub_note("A new story comes each week. Stories name you and change approval and how people treat you.")
+	var stories: Array = life.paper_snapshot()
+	if stories.is_empty():
+		_label(_content, "No story yet. Sleep until the end of the week.", 16, Color("c9d1db"))
+	else:
+		for i in range(stories.size() - 1, maxi(-1, stories.size() - 7), -1):
+			var story: Dictionary = stories[i]
+			_label(_content, "Day %d: %s" % [int(story.get("day", 0)), str(story.get("headline", ""))], 16, Color("f6e7c8"))
+			var text := _label(_content, str(story.get("text", "")), 16, Color("c9d1db"))
+			text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_button(_content, "Pay a journalist $300", _do_pay_journalist, Color("6b5a35"))
 
 func _show_economy() -> void:
 	var snap: Dictionary = life.economy_snapshot()
@@ -666,6 +740,31 @@ func _do_election() -> void:
 	_notice = str(result.get("reason", ""))
 	settings_changed.emit()
 	_select("Politics")
+
+func _do_duty() -> void:
+	_notice = str(life.do_political_duty()["reason"])
+	settings_changed.emit()
+	_select("Politics")
+
+func _do_rival(rival_name: String, action: String) -> void:
+	var result: Dictionary
+	if action == "help":
+		result = life.help_rival(rival_name)
+	else:
+		result = life.expose_rival(rival_name)
+	_notice = str(result.get("reason", ""))
+	settings_changed.emit()
+	_select("Rivals")
+
+func _do_pay_journalist() -> void:
+	_notice = str(life.pay_journalist()["reason"])
+	settings_changed.emit()
+	_select("Paper")
+
+func _do_heir() -> void:
+	_notice = str(life.continue_as_heir()["reason"])
+	settings_changed.emit()
+	_select("Dynasty")
 
 func _do_stock(good_id: String, buy: bool) -> void:
 	var result: Dictionary

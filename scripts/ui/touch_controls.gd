@@ -1,5 +1,6 @@
 extends Control
 ## Landscape joystick in the lower left and drag-anywhere walking.
+## Touch events use their own finger index, so the action buttons keep working.
 ## A short tap goes to the game (doors and people).
 
 signal tapped(screen_pos: Vector2)
@@ -18,6 +19,8 @@ var _drag_origin := Vector2.ZERO
 var _press_origin := Vector2.ZERO
 var _press_time := 0
 var _press_moved := 0.0
+var _touch_index := -1
+var _mouse_down := false
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -29,16 +32,36 @@ func _joy_point() -> Vector2:
 func get_vector() -> Vector2:
 	return _vector
 
+func is_joy_active() -> bool:
+	return _joy_active
+
+## A finger start. The first finger owns the stick. Other fingers are ignored,
+## so a second finger can press Jump or Use at the same time.
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		if touch.pressed:
+			_begin(touch.position, touch.index)
+		elif touch.index == _touch_index:
+			_end(touch.position, touch.index)
+	elif event is InputEventScreenDrag:
+		var drag := event as InputEventScreenDrag
+		if drag.index == _touch_index:
+			_update(drag.position)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
-			_press(event.position)
-		else:
-			_release(event.position)
-	elif event is InputEventMouseMotion and (_joy_active or _drag_active):
+			_mouse_down = true
+			_begin(event.position, -2)
+		elif _mouse_down:
+			_mouse_down = false
+			_end(event.position, -2)
+	elif event is InputEventMouseMotion and _mouse_down:
 		_update(event.position)
 
-func _press(pos: Vector2) -> void:
+func _begin(pos: Vector2, index: int) -> void:
+	if _touch_index != -1:
+		return
+	_touch_index = index
 	_joy_center = _joy_point()
 	_press_origin = pos
 	_press_time = Time.get_ticks_msec()
@@ -64,15 +87,18 @@ func _update(pos: Vector2) -> void:
 		_vector = offset.limit_length(DRAG_RADIUS) / DRAG_RADIUS
 	queue_redraw()
 
-func _release(pos: Vector2) -> void:
-	if not _joy_active and not _drag_active:
+func _end(pos: Vector2, index: int) -> void:
+	if index != _touch_index:
 		return
+	var was_active := _joy_active or _drag_active
+	_touch_index = -1
 	_joy_active = false
 	_drag_active = false
 	_vector = Vector2.ZERO
-	var quick := Time.get_ticks_msec() - _press_time < TAP_MAX_TIME_MS
-	if quick and _press_moved < TAP_MAX_MOVE:
-		tapped.emit(pos)
+	if was_active:
+		var quick := Time.get_ticks_msec() - _press_time < TAP_MAX_TIME_MS
+		if quick and _press_moved < TAP_MAX_MOVE:
+			tapped.emit(pos)
 	queue_redraw()
 
 func _draw() -> void:

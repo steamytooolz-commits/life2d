@@ -15,6 +15,8 @@ const GOODS := [
 	{"id": "clothes", "name": "Clothes", "base": 140, "weight": 2.0, "kind": "goods"},
 	{"id": "furniture", "name": "Furniture", "base": 300, "weight": 2.0, "kind": "goods"},
 	{"id": "car", "name": "A car", "base": 1500, "weight": 1.0, "kind": "goods"},
+	{"id": "tools", "name": "Tools", "base": 45, "weight": 1.0, "kind": "goods"},
+	{"id": "food", "name": "Food basket", "base": 25, "weight": 2.0, "kind": "food"},
 ]
 
 const CYCLE := ["calm", "growth", "boom", "slowdown", "recession"]
@@ -27,7 +29,7 @@ const CYCLE_NAMES := {
 }
 const CYCLE_WAGE := {"calm": 1.0, "growth": 1.03, "boom": 1.08, "slowdown": 0.97, "recession": 0.90}
 const CYCLE_RENT := {"calm": 1.0, "growth": 1.01, "boom": 1.04, "slowdown": 0.99, "recession": 0.95}
-const CYCLE_DRIFT := {"calm": 0.0002, "growth": 0.0006, "boom": 0.0012, "slowdown": 0.0001, "recession": -0.0003}
+const CYCLE_DRIFT := {"calm": 0.00005, "growth": 0.0004, "boom": 0.0009, "slowdown": -0.0001, "recession": -0.0003}
 const CYCLE_JOBS := {"calm": 1.0, "growth": 1.05, "boom": 1.12, "slowdown": 0.95, "recession": 0.82}
 
 const HISTORY_DAYS := 30
@@ -279,6 +281,11 @@ static func tick_day(city: Dictionary, day: int, rng: RandomNumberGenerator, wea
 	for driver in drivers:
 		if int(driver.get("days_left", 0)) > 0:
 			alive.append(driver)
+	# A real harvest comes around every two months. It fills the food shelves
+	# for eight days and makes bread cheap. This is a stated, learnable driver.
+	if day % 60 == 10 and not _has_driver(alive, "bread_harvest"):
+		alive.append({"id": "bread_harvest", "text": "A bread harvest fills the shops", "days_left": 8,
+			"supply": {"bread": 85, "milk": 45, "eggs": 45, "food": 55}, "demand": {"bread": -18, "food": -10}})
 	if weather == "storm" and not _has_driver(alive, "storm_today"):
 		alive.append({"id": "storm_today", "text": "Storm at the docks", "days_left": 1,
 			"supply": {"bread": -12, "milk": -10, "eggs": -10}, "demand": {"bread": 8}})
@@ -301,8 +308,11 @@ static func tick_day(city: Dictionary, day: int, rng: RandomNumberGenerator, wea
 		var good_id := str(item["id"])
 		var state: Dictionary = goods[good_id]
 		state["yesterday"] = float(state["price"])
-		var base_supply := clampf(float(state["supply"]) + rng.randf_range(-2.5, 2.5), 12.0, 95.0)
-		var base_demand := clampf(float(state["demand"]) + rng.randf_range(-2.5, 2.5), 12.0, 95.0)
+		# Supply and demand drift, but slowly return to a normal market.
+		var supply_now := float(state["supply"])
+		var demand_now := float(state["demand"])
+		var base_supply := clampf(supply_now + (50.0 - supply_now) * 0.10 + rng.randf_range(-2.0, 2.0), 12.0, 95.0)
+		var base_demand := clampf(demand_now + (50.0 - demand_now) * 0.10 + rng.randf_range(-2.0, 2.0), 12.0, 95.0)
 		var supply := base_supply
 		var demand := base_demand
 		# In a recession people stay home and buy less. A boom does the opposite.
@@ -314,7 +324,7 @@ static func tick_day(city: Dictionary, day: int, rng: RandomNumberGenerator, wea
 		# A small harvest cycle gives food a real cheap season.
 		var season := sin((float(day) - 60.0) * TAU / 160.0)
 		if str(item["kind"]) == "food":
-			supply += season * 12.0
+			supply += season * 32.0
 		# Drivers change supply and demand by the stated amount.
 		for driver in alive:
 			supply += float((driver.get("supply", {}) as Dictionary).get(good_id, 0.0))
@@ -330,6 +340,11 @@ static func tick_day(city: Dictionary, day: int, rng: RandomNumberGenerator, wea
 			supply += 30.0
 		if laws.has("close_factory") and good_id in ["furniture", "clothes"]:
 			supply -= 18.0
+		# Goods the player holds at home are off the market. A big holding
+		# tightens supply and pushes the price up until the player sells.
+		var held := int((economy.get("player_stock", {}) as Dictionary).get(good_id, 0))
+		if held > 0:
+			supply -= float(held) * 0.9
 		state["supply"] = base_supply
 		state["demand"] = base_demand
 		var pressure: float = pow(demand / maxf(8.0, supply), 1.35)
