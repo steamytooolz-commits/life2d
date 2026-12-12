@@ -61,6 +61,9 @@ var buildings: Array = []
 var props: Array = []
 var districts: Array = []
 var roads: Array = []
+var puddles: Array = []
+var wet_ground := false
+var shaking: Dictionary = {}
 var city_seed := 0
 var world_size := Vector2(City.WORLD_SIZE, City.WORLD_SIZE)
 var minimap_texture: ImageTexture
@@ -80,6 +83,7 @@ func build(seed_value: int = 0) -> void:
 	props = data["props"]
 	districts = data["districts"]
 	roads = data["roads"]
+	puddles = data.get("puddles", [])
 	city_seed = int(data["seed"])
 	build_usec = Time.get_ticks_usec() - started
 	for building in buildings:
@@ -155,6 +159,67 @@ func safe_spot(near: Vector2) -> Vector2:
 			if tile_type(probe) != City.Tile.WATER and tile_type(probe) != City.Tile.BUILDING:
 				return Vector2(probe.x * City.TILE + City.TILE / 2.0, probe.y * City.TILE + City.TILE / 2.0)
 	return near
+
+func set_wet(value: bool) -> void:
+	if wet_ground == value:
+		return
+	wet_ground = value
+	queue_redraw()
+
+func puddle_at(world_pos: Vector2) -> bool:
+	var tile := world_to_tile(world_pos)
+	for puddle in puddles:
+		var point: Vector2i = puddle
+		if point == tile:
+			return true
+	return false
+
+## Low things you can hop over: fences, bushes, benches and bins.
+func is_low_obstacle(world_pos: Vector2) -> bool:
+	for prop in props:
+		var kind := str(prop["kind"])
+		if kind != "fence" and kind != "bush" and kind != "bench" and kind != "bin":
+			continue
+		var point: Vector2i = prop["tile"]
+		var center := Vector2(point.x * City.TILE + 16, point.y * City.TILE + 20)
+		if center.distance_to(world_pos) < 18.0:
+			return true
+	return false
+
+## A tall tree branch or a roof edge. Jumping down from here is risky.
+func nearest_high_place(world_pos: Vector2) -> Dictionary:
+	var best := {}
+	var best_distance := 46.0
+	for prop in props:
+		if str(prop["kind"]) != "tall_tree":
+			continue
+		var tile: Vector2i = prop["tile"]
+		var point := Vector2(tile.x * City.TILE + City.TILE / 2.0, tile.y * City.TILE + City.TILE / 2.0)
+		var distance := point.distance_to(world_pos)
+		if distance < best_distance:
+			best_distance = distance
+			best = {"kind": "tree", "point": point}
+	return best
+
+func shake_at(world_pos: Vector2) -> void:
+	for i in range(props.size()):
+		var kind := str(props[i]["kind"])
+		if kind != "tree" and kind != "bush" and kind != "tall_tree":
+			continue
+		var tile: Vector2i = props[i]["tile"]
+		var point := Vector2(tile.x * City.TILE + 16, tile.y * City.TILE + 16)
+		if point.distance_to(world_pos) < 26.0:
+			shaking[i] = 0.45
+
+func _process(delta: float) -> void:
+	if shaking.is_empty():
+		return
+	var keys := shaking.keys()
+	for key in keys:
+		shaking[key] = float(shaking[key]) - delta
+		if float(shaking[key]) <= 0.0:
+			shaking.erase(key)
+	queue_redraw()
 
 func building_by_kind(kind: String) -> Dictionary:
 	for building in buildings:
@@ -291,8 +356,18 @@ func _tile_color(kind: int) -> Color:
 func _draw() -> void:
 	_draw_ground()
 	_draw_road_marks()
+	_draw_puddles()
 	_draw_buildings()
 	_draw_props()
+
+func _draw_puddles() -> void:
+	if not wet_ground:
+		return
+	for puddle in puddles:
+		var tile: Vector2i = puddle
+		var center := Vector2(tile.x * City.TILE + 16, tile.y * City.TILE + 18)
+		draw_circle(center, 11.0, Color(0.35, 0.55, 0.75, 0.45))
+		draw_circle(center + Vector2(-3, -2), 5.0, Color(0.65, 0.8, 0.95, 0.35))
 
 ## One merged rectangle per run of equal tiles: a few thousand shapes, not 14,400.
 func _draw_ground() -> void:
@@ -362,15 +437,28 @@ func _draw_building(building: Dictionary) -> void:
 			HORIZONTAL_ALIGNMENT_CENTER, board.size.x, 16, Color("f6e7c8"))
 
 func _draw_props() -> void:
-	for prop in props:
+	for i in range(props.size()):
+		var prop: Dictionary = props[i]
 		var tile: Vector2i = prop["tile"]
 		var pos := Vector2(tile.x * City.TILE, tile.y * City.TILE)
+		var shake := Vector2.ZERO
+		if shaking.has(i):
+			shake = Vector2(sin(float(shaking[i]) * 55.0) * 3.0, 0.0)
 		match str(prop["kind"]):
 			"tree":
 				draw_rect(Rect2(pos + Vector2(13, 16), Vector2(6, 16)), FENCE)
-				draw_circle(pos + Vector2(16, 18), 14.0, TREE_DARK)
-				draw_circle(pos + Vector2(16, 13), 12.0, TREE)
-				draw_circle(pos + Vector2(11, 15), 5.0, Color("5aa86a"))
+				draw_circle(pos + shake + Vector2(16, 18), 14.0, TREE_DARK)
+				draw_circle(pos + shake + Vector2(16, 13), 12.0, TREE)
+				draw_circle(pos + shake + Vector2(11, 15), 5.0, Color("5aa86a"))
+			"tall_tree":
+				draw_rect(Rect2(pos + Vector2(13, 18), Vector2(7, 20)), FENCE)
+				draw_circle(pos + shake + Vector2(16, 12), 20.0, TREE_DARK)
+				draw_circle(pos + shake + Vector2(16, 5), 15.0, TREE)
+				draw_circle(pos + shake + Vector2(10, 10), 7.0, Color("5aa86a"))
+			"fence":
+				draw_rect(Rect2(pos + Vector2(2, 18), Vector2(28, 4)), Color("8a6a44"))
+				draw_rect(Rect2(pos + Vector2(4, 12), Vector2(4, 14)), Color("6a4a2a"))
+				draw_rect(Rect2(pos + Vector2(24, 12), Vector2(4, 14)), Color("6a4a2a"))
 			"bush":
 				draw_circle(pos + Vector2(16, 22), 9.0, TREE_DARK)
 				draw_circle(pos + Vector2(16, 19), 7.0, TREE)

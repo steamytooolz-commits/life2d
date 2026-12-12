@@ -9,6 +9,8 @@ const CityData = preload("res://data/city.gd")
 const PopulationScript = preload("res://scripts/population.gd")
 const CityState = preload("res://scripts/city_state.gd")
 const LifeScenarios = preload("res://data/life_scenarios.gd")
+const Weather = preload("res://data/weather.gd")
+const Crime = preload("res://data/crime.gd")
 const TEST_SAVE := "user://test_life_save.json"
 
 var _passed := 0
@@ -56,6 +58,16 @@ func _init() -> void:
 	test_population_save()
 	test_event_pool()
 	test_five_lives()
+	# Piece 4B tests.
+	test_crime_risk_and_roll()
+	test_chase_court_prison()
+	test_record_hurts_jobs()
+	test_cold_and_flu()
+	test_broken_legs_odds()
+	test_other_injuries()
+	test_weather_system()
+	test_weather_movement()
+	test_piece4b_save()
 	print("")
 	print("Tests: %d passed, %d failed" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)
@@ -802,6 +814,230 @@ func test_seeded_life() -> void:
 	check(str(a.parents[0]["job"]) != "", "a parent has a job")
 	print("Seed 808: themes %s, parents %s %s" % [a.theme_text(), a.parents[0]["name"], a.parents[1]["name"]])
 
+func test_crime_risk_and_roll() -> void:
+	var life := _new_life()
+	life.age = 25
+	life.traits = ["sneaky", "funny"]
+	life.crime_context = {"place": "shop", "hour": 12, "witnesses": 0, "district": "downtown"}
+	var risk: int = life.crime_risk("shoplift")
+	check(risk >= 3 and risk <= 95, "the shop theft risk is a real percent")
+	check(life.crime_blocked("shoplift") == "", "the shop theft is possible in a shop")
+	life.crime_context = {"place": "home", "hour": 12, "witnesses": 0, "district": "suburbs"}
+	check(life.crime_blocked("shoplift") != "", "the shop theft is blocked at home")
+	life.crime_context = {"place": "shop", "hour": 12, "witnesses": 0, "district": "downtown"}
+	var caught := 0
+	var rng := _rng(4242)
+	for i in range(300):
+		life.wanted = 0
+		life.convictions = 0
+		life.money = 500
+		var result: Dictionary = life.commit_crime("shoplift", rng)
+		if i == 0:
+			check(bool(result["ok"]), "the crime runs")
+		if bool(result["caught"]):
+			caught += 1
+		life.chase_active = false
+		life.wanted = 0
+	var rate := float(caught) / 300.0 * 100.0
+	print("Crime: risk %d%%, measured caught rate %.1f%% over 300 rolls" % [risk, rate])
+	check(absf(rate - float(risk)) < 12.0, "the real roll matches the shown risk")
+	check(life.crime_risk("gang") > 0, "gang work has a risk")
+
+func test_chase_court_prison() -> void:
+	var life := _new_life()
+	life.age = 25
+	life.start_chase("burgle")
+	check(life.wanted >= 1, "a chase raises the wanted level")
+	check(life.chase_tick(5.0, false) == "chasing", "the chase goes on")
+	check(life.chase_tick(30.0, false) == "caught", "the police catch you after time")
+	life.start_chase("burgle")
+	check(life.chase_tick(2.0, true) == "escaped", "a safe door ends the chase")
+	life.last_crime = "burgle"
+	life.money = 1000
+	var lawyer_money: int = life.money
+	var verdict: Dictionary = life.go_to_court(_rng(7), true)
+	check(bool(verdict.get("ok", false)), "the court gives a verdict")
+	check(life.money <= lawyer_money - 300, "the lawyer costs money")
+	check(str(verdict["verdict"]) in ["guilty", "not guilty"], "the verdict is real")
+	var tries := 0
+	while not life.in_prison and tries < 60:
+		tries += 1
+		life.last_crime = "burgle"
+		life.go_to_court(_rng(100 + tries), false)
+	check(life.in_prison, "a guilty verdict sends you to prison")
+	check(life.prison_days > 0, "the sentence has days")
+	var days: int = life.prison_days
+	var money_before: int = life.money
+	var work: Dictionary = life.prison_work_day()
+	check(life.prison_days == days - 1, "a prison day passes")
+	check(life.money == money_before + 25, "prison work pays a little")
+	var guard := 0
+	while life.in_prison and guard < 40:
+		guard += 1
+		life.prison_rest_day()
+	check(not life.in_prison, "you are released after the sentence")
+	check(life.has_record(), "you are released with a record")
+	check(life.convictions >= 1, "the record counts the conviction")
+
+func test_record_hurts_jobs() -> void:
+	var life := _new_life()
+	life.age = 30
+	life.grade = "A"
+	life.has_degree = true
+	life.set_stat("smarts", 90.0)
+	life.set_stat("looks", 60.0)
+	life.convictions = 1
+	var refused: Dictionary = life.apply_for_job("nurse")
+	check(not bool(refused["ok"]), "a record refuses a trusted job")
+	check(str(refused["reason"]).contains("record"), "the refusal names the record")
+	var jobs: Array = life.available_jobs()
+	var has_nurse := false
+	for job in jobs:
+		if str(job["id"]) == "nurse":
+			has_nurse = true
+	check(not has_nurse, "the trusted job is not on the list")
+	life.buy_item("coat")
+
+func test_cold_and_flu() -> void:
+	var life := _new_life()
+	life.weather = "rain"
+	life.has_coat = false
+	life.outside = true
+	var rng := _rng(9)
+	var got_cold := false
+	for i in range(20):
+		if life.add_wetness(10.0, rng):
+			got_cold = true
+			break
+	check(got_cold and life.illness == "cold", "rain without a coat gives a cold")
+	life.wetness = 100.0
+	life.advance_day(_rng(4))
+	check(life.illness == "flu", "a cold in the wet turns into the flu")
+	var health_before: float = life.get_stat("health")
+	life.apply_minutes(180.0)
+	check(life.get_stat("health") < health_before, "the flu slowly takes Health")
+	life.money = 500
+	var cured: Dictionary = life.treat_cold()
+	check(bool(cured["ok"]), "a doctor can cure the flu")
+	check(life.illness == "", "the illness is gone")
+	var wet := _new_life()
+	wet.weather = "rain"
+	wet.wetness = 90.0
+	wet.money = 0
+	var dry: Dictionary = wet.dry_off()
+	check(bool(dry["ok"]) and wet.wetness == 0.0, "home dries wet clothes")
+	var coat := _new_life()
+	coat.money = 200
+	coat.buy_item("coat")
+	check(coat.has_coat, "a rain coat can be bought")
+	coat.weather = "rain"
+	coat.add_wetness(50.0, _rng(2))
+	check(coat.wetness < 50.0, "a coat keeps the rain out")
+
+func test_broken_legs_odds() -> void:
+	var rng := _rng(2024)
+	var roller := _new_life()
+	var breaks := 0
+	for i in range(100000):
+		if roller.did_break_legs(true, rng):
+			breaks += 1
+	var rate := float(breaks) / 100000.0 * 100.0
+	print("Broken legs: %.3f%% measured over 100,000 falls" % rate)
+	check(absf(rate - 5.5) < 0.4, "the broken-leg roll is close to 5.5 percent")
+	var life := _new_life()
+	life.add_injury("broken_legs")
+	check(life.has_injury("broken_legs"), "broken legs are an injury")
+	check(not life.can_run(), "broken legs stop running")
+	check(not life.can_jump(), "broken legs stop jumping")
+	check(life.walk_factor() < 0.55, "broken legs slow walking a lot")
+	life.money = 0
+	var poor: Dictionary = life.treat_injury("broken_legs")
+	check(not bool(poor["ok"]), "the hospital needs money")
+	life.money = 300
+	var healed: Dictionary = life.treat_injury("broken_legs")
+	check(bool(healed["ok"]), "the hospital fixes broken legs")
+	check(not life.has_injury("broken_legs"), "the broken legs are healed")
+
+func test_other_injuries() -> void:
+	var life := _new_life()
+	life.money = 300
+	var rng := _rng(55)
+	var found := false
+	for i in range(200):
+		if life.try_injury("cut", rng):
+			found = true
+			break
+	check(found and life.has_injury("cut"), "a broken bottle can cut you")
+	var fixed: Dictionary = life.treat_injury("cut")
+	check(bool(fixed["ok"]) and not life.has_injury("cut"), "a cut has a cure")
+	life.add_injury("burn")
+	check(life.has_injury("burn"), "a fast food burn is an injury")
+	life.heal_injury("burn")
+	check(life.has_injury("burn"), "resting starts the heal")
+	life.add_injury("sprain")
+	check(not life.can_run(), "a sprain stops running")
+	check(life.injury_odds("sprain") == 15, "the sprain odds are shown")
+
+func test_weather_system() -> void:
+	var rng := _rng(12)
+	var weather := "sun"
+	for i in range(40):
+		weather = Weather.next_weather(weather, rng)
+		check(Weather.TYPES.has(weather), "every day has a real weather")
+	var forecast: Array = Weather.forecast(77, 3, "sun", 3)
+	check(forecast.size() == 3, "the phone gets a three day forecast")
+	check(Weather.walk_factor("rain") < 1.0, "rain slows walking")
+	check(Weather.walk_factor("storm") < Weather.walk_factor("rain"), "a storm slows more")
+	check(Weather.energy_drain("heat") > 1.0, "heat drains Energy faster")
+	check(Weather.thirst_drain("heat") > 1.0, "heat raises thirst")
+	check(Weather.sight_factor("fog") < 0.5, "fog hides things")
+	check(Weather.label("heat") == "Heat wave", "the heat has a label")
+
+func test_weather_movement() -> void:
+	var life := _new_life()
+	life.weather = "sun"
+	var dry_speed: float = life.walk_factor()
+	life.weather = "rain"
+	check(life.walk_factor() < dry_speed, "rain makes the pavement slower")
+	life.weather = "storm"
+	check(life.walk_factor() < dry_speed * 0.85, "a storm is slower again")
+	life.weather = "sun"
+	life.stolen_goods = ["a", "b", "c", "d"]
+	check(life.walk_factor() < dry_speed, "heavy stolen goods slow you down")
+	life.stolen_goods.clear()
+	life.wetness = 90.0
+	check(life.walk_factor() < dry_speed, "wet clothes slow you down")
+
+func test_piece4b_save() -> void:
+	var life := _new_life()
+	life.age = 25
+	life.add_injury("cut")
+	life.illness = "cold"
+	life.sick_days = 2
+	life.wetness = 45.5
+	life.has_coat = true
+	life.record = ["shoplift"]
+	life.convictions = 1
+	life.wanted = 2
+	life.stolen_goods = ["Stolen goods"]
+	life.prison_days = 4
+	life.forecast = ["rain", "fog", "sun"]
+	check(life.save_to(TEST_SAVE), "the crime and injury state saves")
+	var loaded := LifeModel.load_from(TEST_SAVE)
+	check(loaded != null, "the crime and injury state loads")
+	if loaded == null:
+		return
+	check(loaded.loaded_version == 5, "the new save is version 5")
+	check(loaded.injuries == life.injuries, "injuries survive the save")
+	check(loaded.illness == life.illness, "the illness survives the save")
+	check(is_equal_approx(loaded.wetness, life.wetness), "wetness survives the save")
+	check(loaded.has_coat == life.has_coat, "the coat survives the save")
+	check(loaded.record == life.record, "the record survives the save")
+	check(loaded.wanted == life.wanted, "the wanted level survives the save")
+	check(loaded.forecast == life.forecast, "the forecast survives the save")
+	check(loaded.stolen_goods == life.stolen_goods, "stolen goods survive the save")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+
 func test_population_save() -> void:
 	var pop = PopulationScript.new()
 	pop.setup(123)
@@ -815,7 +1051,7 @@ func test_population_save() -> void:
 	check(loaded != null, "a save with 200 people loads")
 	if loaded == null:
 		return
-	check(loaded.loaded_version == 4, "the save version is 4")
+	check(loaded.loaded_version == 5, "the save version is 5")
 	check(int(loaded.population_data.get("people", []).size()) == 200, "all 200 people survive the save")
 	var restored = PopulationScript.new()
 	restored.setup(loaded.seed)

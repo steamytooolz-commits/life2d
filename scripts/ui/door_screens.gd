@@ -382,6 +382,9 @@ func _restaurant(is_fast: bool) -> void:
 	panel.row(body, "A meal", "$%d" % price)
 	panel.note(body, "A warm meal fills you up and lifts your mood.")
 	panel.button(body, "Eat here ($%d)" % price, func() -> void: _do_eat_out(price), true, Color("2f6d4a"))
+	if is_fast:
+		panel.note(body, "The fryer is hot. A shift pays $18 and has an 8% burn risk.")
+		panel.button(body, "Work a fryer shift (+$18)", _do_fryer, true, Color("6b5a35"))
 
 func _do_eat_out(price: int) -> void:
 	if life.money < price:
@@ -395,6 +398,20 @@ func _do_eat_out(price: int) -> void:
 		life.add_skill("cooking", 1.0)
 		life.complete_task("restaurant")
 		_notice = "You had a good meal."
+		_notice_good = true
+	on_change.call()
+	_show(_current)
+
+func _do_fryer() -> void:
+	life.money += 18
+	life.advance_clock(60)
+	life.add_need("energy", -12.0)
+	life.add_stat("happiness", -2.0)
+	if life.try_injury("burn", _rng):
+		_notice = "Hot oil burned your arm. Visit a hospital or rest at home."
+		_notice_good = false
+	else:
+		_notice = "You worked the fryer for an hour. +$18."
 		_notice_good = true
 	on_change.call()
 	_show(_current)
@@ -460,6 +477,8 @@ func _do_night(price: int, kind: String) -> void:
 			if _rng.randf() < 0.5:
 				life.add_stat("health", -8.0)
 				_notice = "A fight broke out. You lost some Health."
+				if life.try_injury("cut", _rng):
+					_notice = "A broken bottle cut your hand in the fight. Odds were 12%."
 			else:
 				life.money -= 100
 				_notice = "A fight broke out. You lost $100."

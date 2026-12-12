@@ -35,6 +35,15 @@ const LIST := [
 		"text": "You love your new phone.",
 	},
 	{
+		"id": "coat",
+		"name": "Rain coat",
+		"price": 60,
+		"min_age": 0,
+		"coat": true,
+		"stats": {"happiness": 1.0},
+		"text": "You have a rain coat now. Rain keeps you drier.",
+	},
+	{
 		"id": "car",
 		"name": "Used car",
 		"price": 1200,

@@ -25,7 +25,7 @@ func _run() -> void:
 
 	main._open_phone()
 	await process_frame
-	for tab in ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Settings"]:
+	for tab in ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Street", "Settings"]:
 		main.phone._select(tab)
 		await process_frame
 		_check(main.phone, "phone " + tab)

@@ -7,12 +7,15 @@ signal minimap_pressed
 signal speed_pressed(value: int)
 signal skip_day_pressed
 signal action_pressed
+signal run_changed(value: bool)
+signal jump_pressed
 
 const StatBar = preload("res://scripts/ui/stat_bar.gd")
 const MinimapView = preload("res://scripts/ui/minimap_view.gd")
+const Weather = preload("res://data/weather.gd")
 
 const TOP_HEIGHT := 90.0
-const STAT_KEYS := ["health", "happiness", "smarts", "looks", "fitness", "energy", "hunger", "hygiene", "fun"]
+const STAT_KEYS := ["health", "happiness", "smarts", "looks", "fitness", "energy", "hunger", "hygiene", "fun", "thirst"]
 const STAT_COLORS := {
 	"health": Color("6fd18a"),
 	"happiness": Color("f2ce5c"),
@@ -23,6 +26,7 @@ const STAT_COLORS := {
 	"hunger": Color("e0a05a"),
 	"hygiene": Color("9ad0a8"),
 	"fun": Color("c08ae0"),
+	"thirst": Color("7ac0e0"),
 }
 
 var _name_label: Label
@@ -39,6 +43,9 @@ var _bars := {}
 var _speed_buttons := {}
 var minimap: Control
 var _toast_time := 0.0
+var _status_label: Label
+var _stamina: Control
+var _run_button: Button
 
 func _ready() -> void:
 	layer = 10
@@ -162,6 +169,68 @@ func _ready() -> void:
 	_action.pressed.connect(func() -> void: action_pressed.emit())
 	root.add_child(_action)
 
+	var jump := Button.new()
+	jump.text = "Jump"
+	jump.anchor_left = 1.0
+	jump.anchor_right = 1.0
+	jump.anchor_top = 1.0
+	jump.anchor_bottom = 1.0
+	jump.offset_left = -160
+	jump.offset_right = -92
+	jump.offset_top = -160
+	jump.offset_bottom = -88
+	_style_button(jump, Color("33506b"))
+	jump.add_theme_font_size_override("font_size", 17)
+	jump.pressed.connect(func() -> void: jump_pressed.emit())
+	root.add_child(jump)
+
+	_run_button = Button.new()
+	_run_button.text = "Run"
+	_run_button.toggle_mode = true
+	_run_button.anchor_left = 1.0
+	_run_button.anchor_right = 1.0
+	_run_button.anchor_top = 1.0
+	_run_button.anchor_bottom = 1.0
+	_run_button.offset_left = -234
+	_run_button.offset_right = -166
+	_run_button.offset_top = -160
+	_run_button.offset_bottom = -88
+	_style_button(_run_button, Color("6a4a8a"))
+	_run_button.add_theme_font_size_override("font_size", 17)
+	_run_button.toggled.connect(func(value: bool) -> void: run_changed.emit(value))
+	root.add_child(_run_button)
+
+	_stamina = StatBar.new()
+	_stamina.anchor_left = 0.0
+	_stamina.anchor_right = 0.0
+	_stamina.anchor_top = 1.0
+	_stamina.anchor_bottom = 1.0
+	_stamina.offset_left = 6
+	_stamina.offset_right = 112
+	_stamina.offset_top = -54
+	_stamina.offset_bottom = -34
+	_stamina.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stamina.setup("Run", Color("7ad0e0"))
+	_stamina.visible = false
+	root.add_child(_stamina)
+
+	_status_label = Label.new()
+	_status_label.anchor_left = 0.0
+	_status_label.anchor_right = 0.0
+	_status_label.anchor_top = 1.0
+	_status_label.anchor_bottom = 1.0
+	_status_label.offset_left = 6
+	_status_label.offset_right = 232
+	_status_label.offset_top = -82
+	_status_label.offset_bottom = -60
+	_status_label.add_theme_font_size_override("font_size", 16)
+	_status_label.add_theme_color_override("font_color", Color("ffb38a"))
+	_status_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	_status_label.add_theme_constant_override("outline_size", 4)
+	_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_status_label)
+
 	_prompt_label = _label(root, "", 17, Color("f2f4f8"), 0, 0, 0, 0)
 	_prompt_label.anchor_left = 0.0
 	_prompt_label.anchor_right = 1.0
@@ -214,7 +283,18 @@ func refresh(life: RefCounted, speed: int) -> void:
 	_money_label.add_theme_color_override("font_color",
 			Color("ff8f7a") if life.money < 0 else Color("ffd479"))
 	_clock_label.text = "Day %d  %s" % [life.day, life.clock_text()]
-	_weather_label.text = str(life.weather).capitalize()
+	_weather_label.text = Weather.label(str(life.weather))
+	var status: Array = []
+	for injury in life.injuries:
+		status.append("%s %dd" % [life.injury_name(str(injury["id"])), int(injury["days_left"])])
+	if life.illness != "":
+		status.append("%s %dd" % [str(life.illness).capitalize(), int(life.sick_days)])
+	if int(life.wanted) > 0:
+		status.append("WANTED %d" % int(life.wanted))
+	if life.in_prison:
+		status.append("PRISON %dd" % int(life.prison_days))
+	_status_label.text = "  ".join(status)
+	_stamina.visible = bool(_run_button.button_pressed) and bool(life.can_run())
 	for key in STAT_KEYS:
 		if key in ["energy", "hunger", "hygiene", "fun"]:
 			_bars[key].set_value(life.get_need(key))
@@ -231,6 +311,13 @@ func show_message(title: String, text: String, seconds: float = 4.0) -> void:
 
 func set_prompt(text: String) -> void:
 	_prompt_label.text = text
+
+func set_stamina(value: float, show_bar: bool) -> void:
+	_stamina.visible = show_bar
+	_stamina.set_value(value)
+
+func is_running() -> bool:
+	return _run_button.button_pressed
 
 func _money_text(amount: int) -> String:
 	if amount < 0:

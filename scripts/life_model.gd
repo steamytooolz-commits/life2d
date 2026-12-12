@@ -6,6 +6,8 @@ extends RefCounted
 const Backgrounds = preload("res://data/backgrounds.gd")
 const LifeEvents = preload("res://data/life_events.gd")
 const LifeScenarios = preload("res://data/life_scenarios.gd")
+const Weather = preload("res://data/weather.gd")
+const Crime = preload("res://data/crime.gd")
 const Jobs = preload("res://data/jobs.gd")
 const Homes = preload("res://data/homes.gd")
 const ShopItems = preload("res://data/shop_items.gd")
@@ -16,7 +18,7 @@ const MIN_STAT := 0.0
 const MAX_STAT := 100.0
 const MAX_LOG := 10
 const MAX_MOMENTS := 10
-const SAVE_VERSION := 4
+const SAVE_VERSION := 5
 const PARENT_JOBS := ["Shop helper", "Factory worker", "Nurse", "Teacher", "Office clerk",
 	"Driver", "Cook", "Cleaner", "Guard", "Bank clerk"]
 const PARENT_TRAITS := ["kind", "greedy", "shy", "loud", "honest", "sneaky", "funny", "strict"]
@@ -43,13 +45,27 @@ const BAR_GAIN := 8.0
 const PARK_GAIN := 5.0
 const PENSION_MIN := 6000
 
-const NEED_KEYS := ["energy", "hunger", "hygiene", "fun"]
+const NEED_KEYS := ["energy", "hunger", "hygiene", "fun", "thirst"]
 const NEED_LABELS := {
 	"energy": "Energy",
 	"hunger": "Hunger",
 	"hygiene": "Hygiene",
 	"fun": "Fun",
+	"thirst": "Thirst",
 }
+const HOUR_THIRST := 3.0
+const INJURY_TABLE := {
+	"broken_legs": {"name": "Broken legs", "days": 30, "cost": 250, "walk": 0.35, "physical": true},
+	"sprain": {"name": "Sprained ankle", "days": 7, "cost": 40, "walk": 0.6, "physical": false},
+	"cut": {"name": "Cut from a bottle", "days": 4, "cost": 30, "walk": 0.9, "physical": false},
+	"burn": {"name": "Burn from hot oil", "days": 5, "cost": 45, "walk": 0.85, "physical": false},
+}
+const INJURY_ODDS := {"cut": 12, "burn": 8, "sprain": 15}
+const PHYSICAL_JOBS := ["paperboy", "shop_helper", "waiter", "factory"]
+const TRUSTED_JOBS := ["clerk", "sales", "nurse", "engineer", "lawyer", "doctor"]
+const BROKEN_LEGS_ODDS := 5.5
+const LAWYER_FEE := 300
+const PopulationTraits := ["kind", "greedy", "shy", "loud", "honest", "sneaky", "funny", "strict"]
 const DAY_FOOD := 2
 const DAY_TRANSPORT := 1
 const HOUR_ENERGY := 3.0
@@ -152,6 +168,30 @@ var event_seen: Array[String] = []
 var population_data: Dictionary = {}
 var job_market: Array[Dictionary] = []
 
+# Crime, the law and the body.
+var traits: Array = []
+var stolen_goods: Array = []
+var record: Array = []
+var convictions := 0
+var wanted := 0
+var chase_active := false
+var chase_time := 0.0
+var chase_crime := ""
+var last_crime := ""
+var in_prison := false
+var prison_days := 0
+var prison_reason := ""
+var going_straight := false
+var injuries: Array[Dictionary] = []
+var physical_locked_until := 0
+var illness := ""
+var sick_days := 0
+var wetness := 0.0
+var has_coat := false
+var outside := true
+var forecast: Array = []
+var crime_context: Dictionary = {}
+
 func _init() -> void:
 	_reset_stats()
 
@@ -195,11 +235,12 @@ func start(player_name: String, family_background: String) -> void:
 	day = 1
 	minutes = 7.0 * 60.0
 	next_birthday_day = 21
-	needs = {"energy": 100.0, "hunger": 100.0, "hygiene": 100.0, "fun": 70.0}
+	needs = {"energy": 100.0, "hunger": 100.0, "hygiene": 100.0, "fun": 70.0, "thirst": 100.0}
 	day_length = "normal"
 	last_day = {}
-	weather = "clear"
+	weather = "sun"
 	weather_days = 0
+	forecast = Weather.forecast(seed, day, weather)
 	bank = 0
 	loan = 0
 	loan_days = 0
@@ -222,6 +263,28 @@ func start(player_name: String, family_background: String) -> void:
 	event_seen.clear()
 	population_data = {}
 	job_market.clear()
+	traits.clear()
+	stolen_goods.clear()
+	record.clear()
+	convictions = 0
+	wanted = 0
+	chase_active = false
+	chase_time = 0.0
+	chase_crime = ""
+	last_crime = ""
+	in_prison = false
+	prison_days = 0
+	prison_reason = ""
+	going_straight = false
+	injuries.clear()
+	physical_locked_until = 0
+	illness = ""
+	sick_days = 0
+	wetness = 0.0
+	has_coat = false
+	outside = true
+	forecast = Weather.forecast(seed, day, weather)
+	crime_context = {}
 	city = {}
 	CityState.ensure(city)
 	moments.clear()
@@ -242,6 +305,13 @@ func start_seeded(player_name: String, family_background: String, seed_value: in
 	themes.clear()
 	for theme_id in LifeScenarios.pick_themes(rng, 2 + rng.randi_range(0, 1)):
 		themes.append(str(theme_id))
+	traits.clear()
+	var trait_pool: Array = PopulationTraits.duplicate()
+	for i in range(2):
+		var index := rng.randi_range(0, trait_pool.size() - 1)
+		traits.append(str(trait_pool[index]))
+		trait_pool.remove_at(index)
+	forecast = Weather.forecast(seed, day, weather)
 	parents.clear()
 	for i in range(2):
 		var parent_name: String = str(PARENT_NAMES[rng.randi_range(0, PARENT_NAMES.size() - 1)])
@@ -450,6 +520,10 @@ func available_jobs() -> Array:
 			continue
 		if grade_rank(grade) < grade_rank(str(def["grade"])):
 			continue
+		if convictions > 0 and str(def["id"]) in TRUSTED_JOBS:
+			continue
+		if day < physical_locked_until and str(def["id"]) in PHYSICAL_JOBS:
+			continue
 		out.append(def)
 	# A new shop in the Market opens a job for a few days.
 	if CityState.has_job_opening(city, day) and age >= 16:
@@ -465,6 +539,10 @@ func apply_for_job(job_id: String) -> Dictionary:
 		return {"ok": false, "reason": "There is no such job."}
 	if age < int(def["age"]):
 		return {"ok": false, "reason": "You must be %d years old." % int(def["age"])}
+	if convictions > 0 and job_id in TRUSTED_JOBS:
+		return {"ok": false, "reason": "Your record is a problem for this job."}
+	if day < physical_locked_until and job_id in PHYSICAL_JOBS:
+		return {"ok": false, "reason": "Your legs are not healed. No physical work yet."}
 	if bool(def["degree"]) and not has_degree:
 		return {"ok": false, "reason": "You need a college degree."}
 	if grade_rank(grade) < grade_rank(str(def["grade"])):
@@ -652,6 +730,8 @@ func die(cause: String) -> void:
 
 ## Pays for a doctor. Returns {ok, reason}.
 func treat_illness() -> Dictionary:
+	if illness != "":
+		return treat_cold()
 	if get_stat("health") >= 100.0 and not is_ill:
 		return {"ok": false, "reason": "You are already healthy."}
 	if money < HOSPITAL_FEE:
@@ -740,6 +820,8 @@ func buy_item(item_id: String) -> Dictionary:
 		add_stat(key, float(item_stats[key]))
 	if not inventory.has(str(item["name"])):
 		inventory.append(str(item["name"]))
+	if bool(item.get("coat", false)):
+		has_coat = true
 	return {"ok": true, "reason": str(item["text"])}
 
 # ---------------------------------------------------------------- needs and the clock
@@ -776,27 +858,189 @@ func is_night() -> bool:
 func birthday_in_days() -> int:
 	return maxi(0, next_birthday_day - day)
 
-## Walking gets slower when the player is tired or the weather is bad.
+## Walking gets slower when the player is tired, hurt, wet or the weather is bad.
 func walk_factor() -> float:
 	var tired := 0.55 + 0.45 * get_need("energy") / 100.0
-	var weather_factor := 1.0
-	match weather:
-		"rain":
-			weather_factor = 0.9
-		"storm":
-			weather_factor = 0.75
-	return tired * weather_factor
+	var factor := tired * Weather.walk_factor(weather)
+	var injury_factor := 1.0
+	for injury in injuries:
+		var data: Dictionary = INJURY_TABLE.get(str(injury["id"]), {})
+		injury_factor = minf(injury_factor, float(data.get("walk", 1.0)))
+	factor *= injury_factor
+	if wetness > 60.0:
+		factor *= 0.93
+	if stolen_goods.size() >= 3:
+		factor *= 0.9
+	return clampf(factor, 0.2, 1.0)
+
+func can_run() -> bool:
+	return get_need("energy") > 8.0 and not has_injury("broken_legs") and not has_injury("sprain")
+
+func can_jump() -> bool:
+	return not has_injury("broken_legs") and not has_injury("sprain")
+
+func has_injury(injury_id: String) -> bool:
+	for injury in injuries:
+		if str(injury["id"]) == injury_id:
+			return true
+	return false
+
+func injury_name(injury_id: String) -> String:
+	return str(INJURY_TABLE.get(injury_id, {}).get("name", injury_id))
+
+func add_injury(injury_id: String) -> void:
+	if has_injury(injury_id):
+		return
+	var data: Dictionary = INJURY_TABLE.get(injury_id, {})
+	if data.is_empty():
+		return
+	injuries.append({"id": injury_id, "days_left": int(data["days"])})
+	add_log_line("Injury: %s." % str(data["name"]))
+	add_moment("You got a %s." % str(data["name"]).to_lower())
+	add_stat("health", -6.0)
+	if bool(data.get("physical", false)):
+		physical_locked_until = maxi(physical_locked_until, day + 30)
+
+## True when a fall from this height breaks the legs. A real roll.
+func did_break_legs(high_place: bool, rng: RandomNumberGenerator) -> bool:
+	return rng.randf() * 100.0 < break_legs_odds(high_place)
+
+func break_legs_odds(high_place: bool) -> float:
+	return BROKEN_LEGS_ODDS if high_place else 1.5
+
+## Jumping down from a tree branch or a roof edge.
+func fall(high_place: bool, rng: RandomNumberGenerator) -> Dictionary:
+	var odds := break_legs_odds(high_place)
+	var roll := rng.randf() * 100.0
+	if roll < odds:
+		add_injury("broken_legs")
+		return {"broke_legs": true, "odds": odds, "roll": roll}
+	if high_place and rng.randf() < 0.35:
+		add_injury("sprain")
+		return {"broke_legs": false, "odds": odds, "roll": roll, "sprain": true}
+	return {"broke_legs": false, "odds": odds, "roll": roll}
+
+func injury_odds(injury_id: String) -> int:
+	return int(INJURY_ODDS.get(injury_id, 0))
+
+## A cut, a burn or a wet pavement roll. Returns true when it happens.
+func try_injury(injury_id: String, rng: RandomNumberGenerator) -> bool:
+	var odds := injury_odds(injury_id)
+	if odds <= 0:
+		return false
+	if rng.randf() * 100.0 < odds:
+		add_injury(injury_id)
+		return true
+	return false
+
+## Pays the hospital to fix one injury now.
+func treat_injury(injury_id: String) -> Dictionary:
+	var data: Dictionary = INJURY_TABLE.get(injury_id, {})
+	if data.is_empty() or not has_injury(injury_id):
+		return {"ok": false, "reason": "You do not have that injury."}
+	var cost := int(data["cost"])
+	if money < cost:
+		return {"ok": false, "reason": "You need $%d. Rest instead." % cost}
+	money -= cost
+	_remove_injury(injury_id)
+	return {"ok": true, "reason": "The doctor fixed your %s for $%d." % [str(data["name"]).to_lower(), cost]}
+
+## Free healing: rest days pass and the body mends.
+func heal_injury(injury_id: String) -> Dictionary:
+	if not has_injury(injury_id):
+		return {"ok": false, "reason": "You do not have that injury."}
+	for injury in injuries:
+		if str(injury["id"]) == injury_id:
+			injury["days_left"] = maxi(0, int(injury["days_left"]) - 3)
+	_clean_injuries()
+	return {"ok": true, "reason": "You rested and the injury is healing."}
+
+func _remove_injury(injury_id: String) -> void:
+	var kept: Array[Dictionary] = []
+	for injury in injuries:
+		if str(injury["id"]) != injury_id:
+			kept.append(injury)
+	injuries = kept
+
+func _clean_injuries() -> void:
+	var kept: Array[Dictionary] = []
+	for injury in injuries:
+		if int(injury["days_left"]) > 0:
+			kept.append(injury)
+		else:
+			add_log_line("Your %s healed." % injury_name(str(injury["id"])).to_lower())
+	injuries = kept
+
+## Rain and wet clothes. Returns true when a new cold starts.
+func add_wetness(minutes: float, rng: RandomNumberGenerator = null) -> bool:
+	if not Weather.is_wet(weather):
+		return false
+	var rate := 0.3 if has_coat else 1.2
+	wetness = clampf(wetness + minutes * rate, 0.0, 120.0)
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.randomize()
+	if wetness >= 100.0 and illness == "" and rng.randf() < 0.7:
+		illness = "cold"
+		sick_days = 3
+		add_log_line("You caught a cold in the rain.")
+		add_moment("You caught a cold from the rain.")
+		return true
+	return false
+
+## Dry off at home. This stops wet clothes from hurting Health.
+func dry_off() -> Dictionary:
+	var was_wet := wetness > 20.0
+	wetness = 0.0
+	if illness == "cold" and sick_days > 1:
+		sick_days -= 1
+	add_stat("health", 2.0)
+	return {"ok": true, "reason": "You dried off and warmed up." if was_wet else "You are already dry."}
+
+func is_sick() -> bool:
+	return illness != ""
+
+## A doctor clears a cold or the flu for $80.
+func treat_cold() -> Dictionary:
+	if illness == "":
+		return {"ok": false, "reason": "You are not ill."}
+	if money < 80:
+		return {"ok": false, "reason": "You need $80 for the doctor."}
+	money -= 80
+	illness = ""
+	sick_days = 0
+	wetness = 0.0
+	add_stat("health", 5.0)
+	add_log_line("The doctor cleared your illness.")
+	return {"ok": true, "reason": "The doctor cleared it for $80."}
+
+func drink_water() -> Dictionary:
+	add_need("thirst", 35.0)
+	return {"ok": true, "reason": "You drank some water."}
 
 ## Drains the needs for the minutes that passed in the game clock.
 func apply_minutes(amount: float) -> void:
 	var hours := amount / 60.0
-	add_need("energy", -HOUR_ENERGY * hours)
+	add_need("energy", -HOUR_ENERGY * Weather.energy_drain(weather) * hours)
 	add_need("hunger", -HOUR_HUNGER * hours)
 	add_need("hygiene", -HOUR_HYGIENE * hours)
 	add_need("fun", -HOUR_FUN * hours)
+	add_need("thirst", -HOUR_THIRST * Weather.thirst_drain(weather) * hours)
+	if outside and Weather.is_wet(weather):
+		add_wetness(amount)
+	if wetness > 80.0:
+		add_stat("health", -0.2 * hours)
+	if illness == "cold":
+		add_stat("health", -0.2 * hours)
+	elif illness == "flu":
+		add_stat("health", -0.5 * hours)
+		add_need("energy", -1.0 * hours)
 	if get_need("hunger") < 20.0:
 		add_stat("health", -0.2 * hours)
 		add_stat("happiness", -0.3 * hours)
+	if get_need("thirst") < 15.0:
+		add_stat("health", -0.15 * hours)
+		add_stat("happiness", -0.2 * hours)
 	if get_need("energy") < 15.0:
 		add_stat("health", -0.15 * hours)
 
@@ -956,6 +1200,165 @@ func add_message(from_name: String, text: String) -> void:
 	while messages.size() > 20:
 		messages.remove_at(0)
 
+# ---------------------------------------------------------------- crime
+
+func crime_risk(crime_id: String) -> int:
+	return Crime.risk(crime_id, self, crime_context)
+
+func crime_blocked(crime_id: String) -> String:
+	return Crime.blocked_reason(crime_id, self, crime_context)
+
+func has_record() -> bool:
+	return convictions > 0
+
+## Commits a crime with a real roll. The risk is the percent of trouble.
+func commit_crime(crime_id: String, rng: RandomNumberGenerator) -> Dictionary:
+	var def: Dictionary = Crime.get_crime(crime_id)
+	if def.is_empty():
+		return {"ok": false, "reason": "There is no such crime."}
+	var block := Crime.blocked_reason(crime_id, self, crime_context)
+	if block != "":
+		return {"ok": false, "reason": block}
+	var risk := Crime.risk(crime_id, self, crime_context)
+	var roll := rng.randi_range(1, 100)
+	var caught := roll <= risk
+	var witnesses := int(crime_context.get("witnesses", 0))
+	var pay := 0
+	var reported := false
+	if not caught:
+		pay = Crime.pay_for(crime_id, rng)
+		money += pay
+		if crime_id in ["shoplift", "burgle", "mug", "car"]:
+			stolen_goods.append("Stolen goods")
+		elif crime_id == "pawn":
+			stolen_goods.clear()
+	if witnesses > 0 and rng.randf() < 0.22 + float(witnesses) * 0.12:
+		reported = true
+	if caught:
+		wanted = clampi(maxi(2, wanted + 1), 0, 5)
+	elif reported:
+		wanted = clampi(wanted + 1, 1, 5)
+	last_crime = crime_id
+	if caught or reported:
+		start_chase(crime_id)
+	if witnesses > 0:
+		add_reputation(-4)
+	var result := {
+		"ok": true,
+		"name": str(def["name"]),
+		"success": not caught,
+		"caught": caught,
+		"reported": reported,
+		"risk": risk,
+		"roll": roll,
+		"money": pay,
+		"wanted": wanted,
+		"chase": chase_active,
+		"witnesses": witnesses,
+	}
+	if caught:
+		add_log_line("You were caught during a crime.")
+	elif reported:
+		add_log_line("A witness reported you.")
+	else:
+		add_log_line("You got away with: %s. +$%d." % [str(def["name"]).to_lower(), pay])
+	return result
+
+func start_chase(crime_id: String) -> void:
+	chase_active = true
+	chase_time = 18.0
+	chase_crime = crime_id
+	wanted = maxi(wanted, 1)
+
+## One step of a police chase. Returns "chasing", "escaped" or "caught".
+func chase_tick(delta: float, near_safe_door: bool) -> String:
+	if not chase_active:
+		return "none"
+	if near_safe_door:
+		chase_active = false
+		wanted = maxi(0, wanted - 1)
+		add_log_line("You lost the police and reached a safe door.")
+		return "escaped"
+	chase_time -= delta
+	if chase_time <= 0.0:
+		chase_active = false
+		add_log_line("The police caught you.")
+		return "caught"
+	return "chasing"
+
+## The court. A lawyer costs money and raises the odds of going free.
+func go_to_court(rng: RandomNumberGenerator, use_lawyer: bool) -> Dictionary:
+	if last_crime == "":
+		return {"ok": false, "reason": "There is no charge."}
+	if use_lawyer:
+		if money < LAWYER_FEE:
+			return {"ok": false, "reason": "You need $%d for a lawyer." % LAWYER_FEE}
+		money -= LAWYER_FEE
+	var chance := Crime.verdict_base(last_crime, convictions)
+	if use_lawyer:
+		chance += 25
+	chance = clampi(chance, 5, 95)
+	var roll := rng.randi_range(1, 100)
+	var innocent := roll <= chance
+	wanted = 0
+	chase_active = false
+	if innocent:
+		add_log_line("The court found you not guilty.")
+		return {"ok": true, "verdict": "not guilty", "chance": chance, "roll": roll, "lawyer": use_lawyer}
+	var fine := Crime.fine(last_crime)
+	money -= fine
+	var days := Crime.sentence_days(last_crime) + convictions
+	in_prison = true
+	prison_days = days
+	prison_reason = last_crime
+	if not record.has(last_crime):
+		record.append(last_crime)
+	convictions += 1
+	add_log_line("The court found you guilty. %d days in prison." % days)
+	add_moment("You went to prison for %d days." % days)
+	add_reputation(-8)
+	return {"ok": true, "verdict": "guilty", "days": days, "fine": fine,
+		"chance": chance, "roll": roll, "lawyer": use_lawyer}
+
+func prison_work_day() -> Dictionary:
+	if not in_prison:
+		return {"ok": false, "reason": "You are not in prison."}
+	prison_days -= 1
+	money += 25
+	add_stat("health", -1.0)
+	if prison_days <= 0:
+		_release()
+		return {"ok": true, "released": true, "reason": "You worked your last day. You are free."}
+	return {"ok": true, "released": false, "reason": "You worked in the prison workshop. +$25."}
+
+func prison_rest_day() -> Dictionary:
+	if not in_prison:
+		return {"ok": false, "reason": "You are not in prison."}
+	prison_days -= 1
+	add_stat("health", 1.0)
+	if prison_days <= 0:
+		_release()
+		return {"ok": true, "released": true, "reason": "You served your time. You are free."}
+	return {"ok": true, "released": false, "reason": "You rested in your cell."}
+
+func _release() -> void:
+	in_prison = false
+	prison_days = 0
+	wanted = 0
+	chase_active = false
+	add_reputation(-10)
+	add_log_line("You were released with a record.")
+	add_moment("You left prison with a record.")
+
+## The choice to leave crime behind.
+func go_straight() -> Dictionary:
+	going_straight = true
+	wanted = 0
+	chase_active = false
+	add_log_line("You chose to go straight.")
+	add_moment("You chose to go straight.")
+	return {"ok": true, "reason": "You chose to go straight. No more crime."}
+
 # ---------------------------------------------------------------- one day
 
 ## Moves the in-game clock forward by a number of minutes.
@@ -980,6 +1383,7 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 	add_need("hunger", -12.0)
 	add_need("hygiene", -8.0)
 	add_need("fun", -2.0)
+	add_need("thirst", 15.0)
 	add_stat("health", 1.0)
 	add_stat("happiness", 0.5)
 	complete_task("sleep")
@@ -1075,13 +1479,28 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 		summary["lines"].append("You lost your home. You are homeless.")
 		add_moment("You lost your home because of debt.")
 
-	# The weather changes every few days.
+	# The weather changes every few days. The forecast follows the real sky.
 	weather_days += 1
 	if weather_days >= 2 and rng.randf() < 0.55:
 		weather_days = 0
-		var roll := rng.randf()
-		weather = "clear" if roll < 0.55 else ("rain" if roll < 0.85 else "storm")
-		summary["lines"].append("The weather is %s today." % weather)
+		weather = Weather.next_weather(weather, rng)
+		summary["lines"].append("The weather is %s today." % Weather.label(weather).to_lower())
+	forecast = Weather.forecast(seed, day, weather)
+	if wetness > 65.0 and illness == "cold":
+		illness = "flu"
+		sick_days = 5
+		summary["lines"].append("Your cold turned into the flu.")
+	if illness != "":
+		sick_days -= 1
+		add_stat("health", -2.0 if illness == "flu" else -1.0)
+		if sick_days <= 0:
+			summary["lines"].append("The %s passed. You feel better." % illness)
+			illness = ""
+			sick_days = 0
+	# Injuries heal a little each day.
+	for injury in injuries:
+		injury["days_left"] = maxi(0, int(injury["days_left"]) - 1)
+	_clean_injuries()
 
 	# A small event now and then.
 	if rng.randf() < 0.5:
@@ -1294,6 +1713,26 @@ func to_dict() -> Dictionary:
 		"event_seen": event_seen.duplicate(),
 		"population_data": population_data.duplicate(true),
 		"job_market": job_market.duplicate(true),
+		"traits": traits.duplicate(),
+		"stolen_goods": stolen_goods.duplicate(),
+		"record": record.duplicate(),
+		"convictions": convictions,
+		"wanted": wanted,
+		"chase_active": chase_active,
+		"chase_time": chase_time,
+		"chase_crime": chase_crime,
+		"last_crime": last_crime,
+		"in_prison": in_prison,
+		"prison_days": prison_days,
+		"prison_reason": prison_reason,
+		"going_straight": going_straight,
+		"injuries": injuries.duplicate(true),
+		"physical_locked_until": physical_locked_until,
+		"illness": illness,
+		"sick_days": sick_days,
+		"wetness": snappedf(wetness, 0.1),
+		"has_coat": has_coat,
+		"forecast": forecast.duplicate(),
 	}
 
 func from_dict(data: Dictionary) -> void:
@@ -1344,7 +1783,7 @@ func from_dict(data: Dictionary) -> void:
 	day = int(data.get("day", 1))
 	minutes = float(data.get("minutes", 7 * 60))
 	next_birthday_day = int(data.get("next_birthday_day", day + 20))
-	needs = {"energy": 100.0, "hunger": 100.0, "hygiene": 100.0, "fun": 70.0}
+	needs = {"energy": 100.0, "hunger": 100.0, "hygiene": 100.0, "fun": 70.0, "thirst": 100.0}
 	var saved_needs: Dictionary = data.get("needs", {})
 	for key in NEED_KEYS:
 		if saved_needs.has(key):
@@ -1353,7 +1792,11 @@ func from_dict(data: Dictionary) -> void:
 	if not DAY_LENGTHS.has(day_length):
 		day_length = "normal"
 	last_day = _clean_day_summary(data.get("last_day", {}))
-	weather = str(data.get("weather", "clear"))
+	weather = str(data.get("weather", "sun"))
+	if weather == "clear":
+		weather = "sun"
+	if not Weather.TYPES.has(weather):
+		weather = "sun"
 	weather_days = int(data.get("weather_days", 0))
 	bank = int(data.get("bank", 0))
 	loan = int(data.get("loan", 0))
@@ -1448,6 +1891,43 @@ func from_dict(data: Dictionary) -> void:
 		var job_copy: Dictionary = (job as Dictionary).duplicate(true)
 		job_copy["pay"] = int(job_copy.get("pay", 0))
 		job_market.append(job_copy)
+	traits.clear()
+	for trait_item in data.get("traits", []):
+		traits.append(str(trait_item))
+	stolen_goods.clear()
+	for item in data.get("stolen_goods", []):
+		stolen_goods.append(str(item))
+	record.clear()
+	for crime_id in data.get("record", []):
+		record.append(str(crime_id))
+	convictions = int(data.get("convictions", 0))
+	wanted = int(data.get("wanted", 0))
+	chase_active = bool(data.get("chase_active", false))
+	chase_time = float(data.get("chase_time", 0.0))
+	chase_crime = str(data.get("chase_crime", ""))
+	last_crime = str(data.get("last_crime", ""))
+	in_prison = bool(data.get("in_prison", false))
+	prison_days = int(data.get("prison_days", 0))
+	prison_reason = str(data.get("prison_reason", ""))
+	going_straight = bool(data.get("going_straight", false))
+	injuries.clear()
+	for injury in data.get("injuries", []):
+		if typeof(injury) != TYPE_DICTIONARY:
+			continue
+		injuries.append({
+			"id": str(injury.get("id", "")),
+			"days_left": int(injury.get("days_left", 0)),
+		})
+	physical_locked_until = int(data.get("physical_locked_until", 0))
+	illness = str(data.get("illness", ""))
+	sick_days = int(data.get("sick_days", 0))
+	wetness = snappedf(float(data.get("wetness", 0.0)), 0.1)
+	has_coat = bool(data.get("has_coat", false))
+	forecast.clear()
+	for kind in data.get("forecast", []):
+		forecast.append(str(kind))
+	if forecast.is_empty():
+		forecast = Weather.forecast(seed, day, weather)
 
 ## Rounds the market numbers, so a save and a load give the same numbers.
 func _normalized_city() -> Dictionary:

@@ -113,6 +113,7 @@ const TRAIT_LINES := {
 var seed_value := 1
 var people: Array = []
 var reputation := 50
+var player_convictions := 0
 var last_tick_usec := 0
 var last_tick_ms := 0.0
 var _rng := RandomNumberGenerator.new()
@@ -456,6 +457,15 @@ func remember_player(id: int, text: String, value: int, day: int) -> void:
 	_deed_count += 1
 	reputation = player_reputation()
 
+## A person who saw the crime tells it as a bad story.
+func witness_crime(id: int, player_name: String) -> void:
+	var p := person(id)
+	if p.is_empty():
+		return
+	_add_memory(p, "I saw %s commit a crime." % player_name, "player", -4, 0)
+	p["opinion"] = clampi(int(p["opinion"]) - 8, 0, 100)
+	reputation = player_reputation()
+
 func _add_memory(p: Dictionary, text: String, about: String, value: int, day: int = 0) -> void:
 	var memory: Array = p["memory"]
 	memory.append({"text": text, "about": about, "value": value, "heard": false, "hops": 0, "day": day})
@@ -553,7 +563,7 @@ func talk(id: int, player_name: String, player_job: String, day: int) -> Diction
 	if p.is_empty():
 		return {"line": "Hello.", "attitude": "neutral", "opinion": 50, "mood": 50, "memory": ""}
 	var mood := int(p["mood"])
-	var opinion := int(p["opinion"])
+	var opinion := clampi(int(p["opinion"]) - player_convictions * 4, 0, 100)
 	var trait_id := "kind"
 	if not traits_of(id).is_empty():
 		trait_id = str(traits_of(id)[0])
@@ -562,6 +572,9 @@ func talk(id: int, player_name: String, player_job: String, day: int) -> Diction
 	var attitude := "neutral"
 	var line := ""
 	if not best.is_empty() and int(best.get("value", 0)) <= -3:
+		attitude = "cold"
+		line = COLD_LINES[variant] % player_name
+	elif player_convictions > 0 and opinion < 55:
 		attitude = "cold"
 		line = COLD_LINES[variant] % player_name
 	elif not best.is_empty() and int(best.get("value", 0)) >= 3:

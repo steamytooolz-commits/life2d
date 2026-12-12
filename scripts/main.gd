@@ -16,6 +16,11 @@ const CarScript = preload("res://scripts/car.gd")
 const DayNightScript = preload("res://scripts/daynight.gd")
 const AmbienceScript = preload("res://scripts/ambience.gd")
 const WeatherScript = preload("res://scripts/ui/weather_fx.gd")
+const PhysicsWorldScript = preload("res://scripts/physics_world.gd")
+const PoliceScript = preload("res://scripts/police.gd")
+const JusticeScript = preload("res://scripts/ui/justice_screens.gd")
+const Crime = preload("res://data/crime.gd")
+const WeatherData = preload("res://data/weather.gd")
 const City = preload("res://data/city.gd")
 const PopulationScript = preload("res://scripts/population.gd")
 const CityState = preload("res://scripts/city_state.gd")
@@ -43,6 +48,14 @@ var _near_name := ""
 var _refresh_timer := 0.0
 var _district_timer := 0.0
 var _last_hour := 7
+var physics: Node2D
+var justice: RefCounted
+var weather_fx: Control
+var officers: Array = []
+var _chase_shake := 0.0
+var _wet_run_time := 0.0
+var _crime_timer := 0.0
+var _rng := RandomNumberGenerator.new()
 
 func _ready() -> void:
 	if not GameState.has_game:
@@ -58,6 +71,15 @@ func _ready() -> void:
 	player.world = city
 	add_child(player)
 	player.position = city.start_position()
+	player.landed_hard.connect(_on_landed)
+	_rng.seed = GameState.life.seed * 103 + 11
+
+	physics = PhysicsWorldScript.new()
+	physics.name = "PhysicsWorld"
+	physics.z_index = 2
+	add_child(physics)
+	physics.setup(city, player)
+	city.set_wet(WeatherData.is_wet(str(GameState.life.weather)))
 
 	camera = Camera2D.new()
 	camera.position_smoothing_enabled = true
@@ -97,10 +119,10 @@ func _ready() -> void:
 	var weather_layer := CanvasLayer.new()
 	weather_layer.layer = 6
 	add_child(weather_layer)
-	var weather := WeatherScript.new()
-	weather_layer.add_child(weather)
-	weather.set_weather(GameState.life.weather)
-	GameState.state_changed.connect(func() -> void: weather.set_weather(GameState.life.weather))
+	weather_fx = WeatherScript.new()
+	weather_layer.add_child(weather_fx)
+	weather_fx.set_weather(GameState.life.weather)
+	GameState.state_changed.connect(_on_weather_changed)
 
 	hud = HudScript.new()
 	hud.name = "HUD"
@@ -110,6 +132,8 @@ func _ready() -> void:
 	hud.speed_pressed.connect(_set_speed)
 	hud.skip_day_pressed.connect(_sleep_now)
 	hud.action_pressed.connect(_use_action)
+	hud.run_changed.connect(func(value: bool) -> void: player.running = value)
+	hud.jump_pressed.connect(func() -> void: player.request_jump(0.25))
 	hud.refresh(GameState.life, clock.speed)
 	hud.minimap.setup(city, player)
 	GameState.state_changed.connect(_refresh)
@@ -120,6 +144,7 @@ func _ready() -> void:
 	door_panel.closed.connect(_on_panel_closed)
 	screens = DoorScreensScript.new(door_panel, GameState.life, _on_life_changed)
 	screens.on_sleep = _sleep_now
+	justice = JusticeScript.new(door_panel, GameState.life, _on_life_changed)
 
 	map_panel = MapPanelScript.new()
 	map_panel.name = "MapPanel"
@@ -134,6 +159,7 @@ func _ready() -> void:
 	phone.save_requested.connect(func() -> void: GameState.save_game())
 	phone.settings_changed.connect(_refresh)
 	phone.event_chosen.connect(_on_event_chosen)
+	phone.crime_committed.connect(_on_crime_committed)
 
 	death_screen = DeathScreenScript.new()
 	death_screen.name = "DeathScreen"
@@ -144,6 +170,9 @@ func _ready() -> void:
 	_apply_people()
 	if GameState.life.dead:
 		_show_death()
+	elif GameState.life.in_prison:
+		get_tree().paused = true
+		justice.show_prison()
 
 func _process(delta: float) -> void:
 	if GameState.life.dead:
@@ -170,7 +199,122 @@ func _process(delta: float) -> void:
 			_district_timer = 0.0
 			_check_district()
 	player.input_vector = controls.get_vector()
+	player.wet_weather = bool(WeatherData.is_wet(str(GameState.life.weather)))
+	player.running = hud.is_running() and GameState.life.can_run()
+	hud.set_stamina(GameState.life.get_need("energy"), hud.is_running())
 	_update_prompt()
+	_update_chase(delta)
+	_update_risk(delta)
+	_crime_timer += delta
+	if _crime_timer > 0.5:
+		_crime_timer = 0.0
+		_update_crime_context()
+	if _chase_shake > 0.0:
+		_chase_shake = maxf(0.0, _chase_shake - delta)
+		camera.offset = Vector2(randf_range(-3, 3), randf_range(-3, 3)) * _chase_shake
+	else:
+		camera.offset = Vector2.ZERO
+
+func _on_weather_changed() -> void:
+	var weather := str(GameState.life.weather)
+	weather_fx.set_weather(weather)
+	city.set_wet(WeatherData.is_wet(weather))
+
+## Wet and slippery ground can twist an ankle if you keep running on it.
+func _update_risk(delta: float) -> void:
+	var running: bool = hud.is_running() and player.velocity.length() > 20.0
+	if not running or not WeatherData.is_wet(str(GameState.life.weather)):
+		_wet_run_time = 0.0
+		return
+	_wet_run_time += delta
+	if _wet_run_time < 25.0:
+		return
+	_wet_run_time = 0.0
+	if GameState.life.try_injury("sprain", _rng):
+		_show_injury("sprain", "You ran on wet pavement and twisted your ankle.")
+
+func _update_chase(delta: float) -> void:
+	if not GameState.life.chase_active:
+		return
+	var door: Dictionary = city.nearest_door(player.position, 72.0)
+	var state: String = GameState.life.chase_tick(delta, not door.is_empty())
+	for officer in officers:
+		officer.speed = 132.0 + float(GameState.life.wanted) * 8.0
+	if state == "escaped":
+		_end_chase()
+		hud.show_message("Safe door", "You lost the police and slipped inside.", 3.0)
+		_refresh()
+	elif state == "caught":
+		_end_chase()
+		get_tree().paused = true
+		justice.show_court()
+
+func _end_chase() -> void:
+	for officer in officers:
+		if is_instance_valid(officer):
+			officer.queue_free()
+	officers.clear()
+
+func _start_chase() -> void:
+	_end_chase()
+	for i in range(2):
+		var officer = PoliceScript.new()
+		officer.setup(player)
+		officer.position = player.position + Vector2(-120 - i * 40, 90 + i * 30)
+		city.add_child(officer)
+		officers.append(officer)
+	_chase_shake = 1.0
+	hud.show_message("Police chase", "Run to a safe door!", 3.0)
+
+func _update_crime_context() -> void:
+	var district: Dictionary = city.district_at_world(player.position)
+	var door: Dictionary = city.nearest_door(player.position, 150.0)
+	var place := "street"
+	if not door.is_empty():
+		place = str(door.get("kind", "street"))
+	var witnesses := 0
+	for person in people:
+		if person.visible and person.position.distance_to(player.position) < 170.0:
+			witnesses += 1
+	GameState.life.crime_context = {
+		"place": place,
+		"district": str(district.get("id", "")),
+		"witnesses": witnesses,
+		"hour": GameState.life.hour(),
+		"outside": GameState.life.outside,
+	}
+
+func _on_crime_committed(result: Dictionary) -> void:
+	if not bool(result.get("ok", false)):
+		return
+	var district: Dictionary = city.district_at_world(player.position)
+	var place := str(district.get("name", "the city"))
+	var detail := "%s in %s." % [str(result.get("name", "A crime")).to_lower(), place]
+	CityState.add_news(GameState.life.city, GameState.life.day, detail)
+	var best := _nearest_person(player.position, 220.0)
+	if best != null and int(best.person_id) >= 0 and population != null:
+		population.remember_player(int(best.person_id), "I saw you: " + detail, -2, GameState.life.day)
+		population.witness_crime(int(best.person_id), GameState.life.first_name)
+	if bool(result.get("chase", false)):
+		phone.close()
+		_start_chase()
+	_refresh()
+
+func _on_landed(high_place: bool) -> void:
+	_chase_shake = 0.45 if high_place else 0.22
+	if not high_place:
+		return
+	var result: Dictionary = GameState.life.fall(true, _rng)
+	GameState.save_game()
+	_refresh()
+	get_tree().paused = true
+	justice.show_fall(result)
+
+func _show_injury(injury_id: String, text: String) -> void:
+	GameState.save_game()
+	_refresh()
+	get_tree().paused = true
+	justice.show_injury(injury_id, text)
 
 func _refresh() -> void:
 	hud.refresh(GameState.life, clock.speed)
@@ -218,6 +362,7 @@ func _nearest_person(world_pos: Vector2, max_distance: float) -> Node:
 func _setup_population() -> void:
 	population = PopulationScript.new()
 	population.setup(GameState.life.seed, city.buildings, city.districts)
+	population.player_convictions = int(GameState.life.convictions)
 	if not GameState.life.population_data.is_empty():
 		population.from_dict(GameState.life.population_data)
 	GameState.population = population
@@ -238,7 +383,8 @@ func _spawn_person_nodes() -> void:
 func _apply_people() -> void:
 	if population == null or people.is_empty():
 		return
-	var nearest: Array = population.nearby(player.position, people.size(), 1100.0)
+	var sight: float = WeatherData.sight_factor(str(GameState.life.weather))
+	var nearest: Array = population.nearby(player.position, people.size(), 1100.0 * clampf(sight, 0.35, 1.0))
 	for i in range(people.size()):
 		var npc: Node2D = people[i]
 		if i >= nearest.size():
@@ -330,6 +476,7 @@ func _greet(person: Node) -> void:
 		GameState.life.add_contact(person.person_name, person.job_name,
 				str(person.home_building.get("name", "Home")))
 	var result: Dictionary = GameState.life.greet(person.person_name)
+	population.player_convictions = int(GameState.life.convictions)
 	population.remember_player(person.person_id, "You said hello to me.", 1, GameState.life.day)
 	var body := str(talk.get("line", "Hello."))
 	var extra := str(talk.get("extra", ""))
@@ -404,6 +551,8 @@ func _on_panel_closed() -> void:
 	_refresh()
 
 func _on_life_changed() -> void:
+	if population != null:
+		population.player_convictions = int(GameState.life.convictions)
 	GameState.save_game()
 	_refresh()
 

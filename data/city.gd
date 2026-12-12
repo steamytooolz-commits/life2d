@@ -189,6 +189,7 @@ static func build(seed_value: int = 0) -> Dictionary:
 		"tiles": tiles,
 		"buildings": buildings,
 		"props": _make_props(tiles, roads, rng),
+		"puddles": _make_puddles(tiles, rng),
 		"districts": districts,
 		"roads": roads,
 		"seed": city_seed,
@@ -241,12 +242,16 @@ static func _make_props(tiles: PackedByteArray, roads: Array, rng: RandomNumberG
 		if tiles[ty * SIZE + tx] != Tile.GRASS:
 			continue
 		var roll := rng.randf()
-		if roll < 0.72:
+		if roll < 0.60:
 			props.append({"kind": "tree", "tile": Vector2i(tx, ty)})
-		elif roll < 0.86:
+		elif roll < 0.72:
 			props.append({"kind": "bush", "tile": Vector2i(tx, ty)})
-		elif roll < 0.95:
+		elif roll < 0.82:
 			props.append({"kind": "bench", "tile": Vector2i(tx, ty)})
+		elif roll < 0.90:
+			props.append({"kind": "fence", "tile": Vector2i(tx, ty)})
+		elif roll < 0.94:
+			props.append({"kind": "tall_tree", "tile": Vector2i(tx, ty)})
 		else:
 			props.append({"kind": "busstop", "tile": Vector2i(tx, ty)})
 	# Parked cars along a few roads.
@@ -255,6 +260,19 @@ static func _make_props(tiles: PackedByteArray, roads: Array, rng: RandomNumberG
 		for x in range(6, SIZE - 6, 19):
 			props.append({"kind": "parked_car","tile": Vector2i(x, line)})
 	return props
+
+## Wet places on the ground. Rain fills them and feet splash through them.
+static func _make_puddles(tiles: PackedByteArray, rng: RandomNumberGenerator) -> Array:
+	var out: Array = []
+	var tries := 0
+	while out.size() < 70 and tries < 3000:
+		tries += 1
+		var tx := rng.randi_range(1, SIZE - 2)
+		var ty := rng.randi_range(1, SIZE - 2)
+		var kind := tiles[ty * SIZE + tx]
+		if kind == Tile.PAVE or kind == Tile.GRASS:
+			out.append(Vector2i(tx, ty))
+	return out
 
 static func _add_prop(props: Array, tiles: PackedByteArray, x: int, y: int, kind: String) -> void:
 	if x < 0 or x >= SIZE or y < 0 or y >= SIZE:

@@ -5,9 +5,13 @@ signal closed
 signal settings_changed
 signal save_requested
 signal event_chosen(result: Dictionary)
+signal crime_committed(result: Dictionary)
 
 const CityState = preload("res://scripts/city_state.gd")
-const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Settings"]
+const Crime = preload("res://data/crime.gd")
+const Weather = preload("res://data/weather.gd")
+const LifeModel = preload("res://scripts/life_model.gd")
+const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Street", "Settings"]
 
 var life: RefCounted
 var _root: Control
@@ -67,14 +71,14 @@ func _build() -> void:
 	card.add_child(row)
 
 	var tabs := VBoxContainer.new()
-	tabs.add_theme_constant_override("separation", 3)
+	tabs.add_theme_constant_override("separation", 2)
 	tabs.custom_minimum_size = Vector2(112, 0)
 	row.add_child(tabs)
 
 	for tab_name in TABS:
 		var button := Button.new()
 		button.text = tab_name
-		button.custom_minimum_size = Vector2(0, 26)
+		button.custom_minimum_size = Vector2(0, 23)
 		button.add_theme_font_size_override("font_size", 16)
 		_style(button, Color("2b333d"))
 		button.pressed.connect(func() -> void: _select(tab_name))
@@ -133,6 +137,8 @@ func _select(tab_name: String) -> void:
 			_show_awards()
 		"News":
 			_show_news()
+		"Street":
+			_show_street()
 		"Settings":
 			_show_settings()
 
@@ -176,11 +182,32 @@ func _show_life() -> void:
 func _show_stats() -> void:
 	for key in ["health", "happiness", "smarts", "looks", "fitness"]:
 		_row(_content, str(key).capitalize(), "%d" % int(life.get_stat(key)))
-	for key in ["energy", "hunger", "hygiene", "fun"]:
+	for key in ["energy", "hunger", "hygiene", "fun", "thirst"]:
 		_row(_content, str(key).capitalize(), "%d" % int(life.get_need(key)))
+	_row(_content, "Wet clothes", "%d%%" % int(life.wetness))
+	_row(_content, "Rain coat", "Yes" if life.has_coat else "No")
+	if life.illness != "":
+		_row(_content, "Illness", "%s, %d days" % [str(life.illness).capitalize(), int(life.sick_days)])
+		_button(_content, "Doctor ($80)", func() -> void: _heal(_notice, life.treat_cold()), Color("2f6d4a"))
+	_label(_content, "Injuries", 16, Color("8d99a8"))
+	if life.injuries.is_empty():
+		_label(_content, "No injuries.", 16, Color("c9d1db"))
+	for injury in life.injuries:
+		_row(_content, life.injury_name(str(injury["id"])), "%d days" % int(injury["days_left"]))
+		var injury_id := str(injury["id"])
+		var cost := int(LifeModel.INJURY_TABLE.get(injury_id, {}).get("cost", 0))
+		_button(_content, "Hospital ($%d)" % cost,
+			func() -> void: _heal("The hospital", life.treat_injury(injury_id)), Color("33506b"))
+	_button(_content, "Dry off at home", func() -> void: _heal("Home", life.dry_off()), Color("2b333d"))
+	_button(_content, "Drink water", func() -> void: _heal("Water", life.drink_water()), Color("2b333d"))
 	_label(_content, "Skills", 16, Color("8d99a8"))
 	for key in ["cooking", "driving", "fitness", "charm"]:
 		_row(_content, str(key).capitalize(), "%d" % int(life.get_skill(key)))
+
+func _heal(title: String, result: Dictionary) -> void:
+	settings_changed.emit()
+	_select("Stats")
+	_label(_content, str(result.get("reason", "")), 16, Color("8ee0a0") if bool(result.get("ok", false)) else Color("ff9a8a"))
 
 func _show_money() -> void:
 	_row(_content, "Wallet", _money_text(life.money))
@@ -222,6 +249,10 @@ func _show_people() -> void:
 
 func _show_calendar() -> void:
 	_row(_content, "Today", "Day %d, %s" % [life.day, life.weekday_name()])
+	_row(_content, "Weather now", Weather.label(str(life.weather)))
+	_label(_content, "Forecast", 16, Color("8d99a8"))
+	for i in range(life.forecast.size()):
+		_row(_content, "Day +%d" % (i + 1), Weather.label(str(life.forecast[i])))
 	_row(_content, "Your birthday", "in %d days" % life.birthday_in_days())
 	_row(_content, "Age", "%d" % life.age)
 	_label(_content, "Exams", 16, Color("8d99a8"))
@@ -249,6 +280,56 @@ func _choose_event(index: int) -> void:
 	save_requested.emit()
 	_select("Life")
 	_label(_content, str(result.get("text", "")), 16, Color("8ee0a0"))
+
+func _show_street() -> void:
+	_row(_content, "Wanted level", "%d" % int(life.wanted))
+	_row(_content, "Record", "%d crimes" % int(life.convictions))
+	_row(_content, "Stolen goods", "%d" % life.stolen_goods.size())
+	if life.chase_active:
+		_label(_content, "Run to a safe door! The police are close.", 16, Color("ff9a8a"))
+	_label(_content, "Crimes - risk is the chance of trouble", 16, Color("8d99a8"))
+	for crime in Crime.CRIMES:
+		var crime_id := str(crime["id"])
+		var risk: int = life.crime_risk(crime_id)
+		var block: String = life.crime_blocked(crime_id)
+		var pay: Array = crime["pay"]
+		var text := "%s - %d%% risk - $%d to $%d" % [str(crime["name"]), risk, int(pay[0]), int(pay[1])]
+		var index := crime_id
+		if block == "":
+			_button(_content, text, func() -> void: _do_crime(index), Color("6a3a3a"))
+		else:
+			_label(_content, text, 16, Color("6d7682"))
+			_label(_content, "  " + block, 16, Color("8d99a8"))
+	if life.going_straight:
+		_label(_content, "You chose to go straight.", 16, Color("8ee0a0"))
+	else:
+		_button(_content, "Choose to go straight", func() -> void: _go_straight(), Color("2f6d4a"))
+
+func _do_crime(crime_id: String) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var result: Dictionary = life.commit_crime(crime_id, rng)
+	settings_changed.emit()
+	crime_committed.emit(result)
+	_select("Street")
+	if bool(result.get("ok", false)):
+		var color := Color("8ee0a0") if bool(result.get("success", false)) else Color("ff9a8a")
+		var text := "%s  risk %d%%, roll %d" % [result.get("name", "Crime"), int(result["risk"]), int(result["roll"])]
+		if bool(result.get("caught", false)):
+			text += " - you were caught!"
+		elif bool(result.get("reported", false)):
+			text += " - a witness reported you!"
+		else:
+			text += "  +$%d" % int(result["money"])
+		_label(_content, text, 16, color)
+	else:
+		_label(_content, str(result.get("reason", "")), 16, Color("ff9a8a"))
+
+func _go_straight() -> void:
+	var result: Dictionary = life.go_straight()
+	settings_changed.emit()
+	_select("Street")
+	_label(_content, str(result.get("reason", "")), 16, Color("8ee0a0"))
 
 func _show_news() -> void:
 	var city: Dictionary = life.city
