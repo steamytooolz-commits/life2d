@@ -23,6 +23,7 @@ const PoliceScript = preload("res://scripts/police.gd")
 const GigPinScript = preload("res://scripts/gig_pin.gd")
 const JusticeScript = preload("res://scripts/ui/justice_screens.gd")
 const Crime = preload("res://data/crime.gd")
+const Combat = preload("res://data/combat.gd")
 const WeatherData = preload("res://data/weather.gd")
 const City = preload("res://data/city.gd")
 const PopulationScript = preload("res://scripts/population.gd")
@@ -66,6 +67,9 @@ var _gig_started_ms := 0
 var _gig_crashed := false
 var _crime_timer := 0.0
 var _rng := RandomNumberGenerator.new()
+var _combat_rng := RandomNumberGenerator.new()
+var _next_hit_ms := 0
+var _aim_target: Node = null
 
 func _ready() -> void:
 	if not GameState.has_game:
@@ -118,14 +122,18 @@ func _ready() -> void:
 	_spawn_person_nodes()
 	_spawn_cars()
 
+	# The thumb stick has its own layer above the HUD, so no button or bar can
+	# stand in front of it and eat its touches. It stays below the cards, so a
+	# card always covers it.
 	var ui_layer := CanvasLayer.new()
 	ui_layer.name = "TouchLayer"
-	ui_layer.layer = 5
+	ui_layer.layer = 12
 	add_child(ui_layer)
 	controls = TouchScript.new()
 	controls.name = "TouchControls"
 	ui_layer.add_child(controls)
 	controls.tapped.connect(_on_tapped)
+	controls.set_debug_visible(false)
 
 	var weather_layer := CanvasLayer.new()
 	weather_layer.layer = 6
@@ -145,6 +153,8 @@ func _ready() -> void:
 	hud.action_pressed.connect(_use_action)
 	hud.run_changed.connect(func(value: bool) -> void: player.running = value)
 	hud.jump_pressed.connect(func(hold: float) -> void: player.request_jump(hold))
+	hud.hit_pressed.connect(_do_hit)
+	hud.aim_changed.connect(_on_aim_changed)
 	hud.refresh(GameState.life, clock.speed)
 	hud.minimap.setup(city, player)
 	GameState.state_changed.connect(_refresh)
@@ -247,6 +257,9 @@ func _process(delta: float) -> void:
 	if _crime_timer > 0.5:
 		_crime_timer = 0.0
 		_update_crime_context()
+	_update_aim()
+	controls.set_player_speed(player.velocity.length())
+	controls.set_debug_visible(phone.debug_touch)
 	if _chase_shake > 0.0:
 		_chase_shake = maxf(0.0, _chase_shake - delta)
 		camera.offset = Vector2(randf_range(-3, 3), randf_range(-3, 3)) * _chase_shake
@@ -301,7 +314,7 @@ func _update_chase(delta: float) -> void:
 	elif state == "caught":
 		_end_chase()
 		get_tree().paused = true
-		justice.show_court()
+		justice.show_arrest()
 
 func _end_chase() -> void:
 	for officer in officers:
@@ -319,6 +332,141 @@ func _start_chase() -> void:
 		officers.append(officer)
 	_chase_shake = 1.0
 	hud.show_message("Police chase", "Run to a safe door!", 3.0)
+
+# ---------------------------------------------------------------- combat
+
+func _facing_vector() -> Vector2:
+	match int(player.facing):
+		1:
+			return Vector2.UP
+		2:
+			return Vector2.LEFT
+		3:
+			return Vector2.RIGHT
+	return Vector2.DOWN
+
+func _witnesses_near(pos: Vector2, ignore_id: int = -1) -> int:
+	var count := 0
+	for person in people:
+		if not person.visible or bool(person.dead):
+			continue
+		if ignore_id >= 0 and int(person.person_id) == ignore_id:
+			continue
+		if person.position.distance_to(pos) < 170.0:
+			count += 1
+	return count
+
+## The nearest person in front of the player, inside a reach of pixels.
+func _pick_target(max_px: float) -> Node:
+	var best: Node = null
+	var best_score := 1.0e9
+	var facing := _facing_vector()
+	for person in people:
+		if not person.visible or bool(person.dead):
+			continue
+		var offset: Vector2 = person.position - player.position
+		var distance := offset.length()
+		if distance > max_px or distance < 1.0:
+			continue
+		var ahead: float = offset.normalized().dot(facing)
+		if ahead < 0.1:
+			continue
+		var score := distance - ahead * 40.0
+		if score < best_score:
+			best_score = score
+			best = person
+	if best == null:
+		best = _nearest_person(player.position, minf(max_px, 70.0))
+	return best
+
+## The HIT button: a melee strike with the weapon in the hand.
+func _do_hit() -> void:
+	if get_tree().paused or GameState.life.in_prison or GameState.life.dead:
+		return
+	var weapon := str(GameState.life.weapon_id)
+	var now := Time.get_ticks_msec()
+	if now < _next_hit_ms:
+		return
+	var block := str(GameState.life.can_strike(weapon))
+	if block != "":
+		hud.show_message("Cannot attack", block, 2.4)
+		return
+	var target := _pick_target(Combat.range_px(weapon) + 18.0)
+	if target == null:
+		hud.show_message("HIT", "Nobody is in reach. Walk closer.", 1.6)
+		return
+	_next_hit_ms = now + int(round(Combat.cooldown(weapon) * 1000.0))
+	_resolve_attack(weapon, target)
+
+## Used by the tests to prove which life the fight acts on.
+func life_id() -> int:
+	return GameState.life.get_instance_id()
+
+func _resolve_attack(weapon: String, target: Node) -> void:
+	var distance: float = player.position.distance_to(target.position)
+	var witnesses := _witnesses_near(target.position, int(target.person_id))
+	var result: Dictionary = GameState.life.strike(weapon, distance, str(target.person_name),
+		float(target.health), witnesses, _combat_rng)
+	if not bool(result.get("ok", false)):
+		hud.show_message("No attack", str(result.get("reason", "")), 2.0)
+		return
+	target.take_damage(float(result["damage"]), float(result.get("stun", 0.0)))
+	var text := "%s: %d damage to %s." % [Combat.name_of(weapon),
+		int(round(float(result["damage"]))), str(target.person_name)]
+	if bool(result["killed"]):
+		text += " They are dead."
+		_on_person_killed(target)
+	elif float(result.get("stun", 0.0)) > 0.0:
+		text += " Stunned."
+	hud.show_message("Attack", text, 2.6)
+	if bool(result.get("chase", false)):
+		_start_chase()
+	GameState.save_game()
+	_refresh()
+
+## The AIM button holds a lock. Release fires the weapon in the hand.
+func _on_aim_changed(active: bool) -> void:
+	if active:
+		hud.show_message("AIM", "Hold AIM. Release to fire at the lock.", 1.6)
+		return
+	if not get_tree().paused:
+		_fire_aim()
+
+func _update_aim() -> void:
+	if get_tree().paused or not hud.is_aiming():
+		_aim_target = null
+		hud.clear_target()
+		return
+	var weapon := str(GameState.life.weapon_id)
+	var target := _pick_target(maxf(Combat.range_px(weapon), 96.0))
+	_aim_target = target
+	if target == null:
+		hud.clear_target()
+		return
+	var screen_pos: Vector2 = get_viewport().get_canvas_transform() * (target.position + Vector2(0, -18))
+	hud.set_target(screen_pos, str(target.person_name), float(target.health) / 100.0)
+
+func _fire_aim() -> void:
+	if GameState.life.in_prison or GameState.life.dead:
+		return
+	if _aim_target == null or not is_instance_valid(_aim_target) or bool(_aim_target.dead):
+		hud.show_message("AIM", "No target in front of you.", 1.6)
+		return
+	var weapon := str(GameState.life.weapon_id)
+	var distance: float = player.position.distance_to(_aim_target.position)
+	if distance > Combat.range_px(weapon) + 24.0:
+		hud.show_message("AIM", "That target is out of range. Walk closer.", 2.0)
+		return
+	_next_hit_ms = 0
+	_resolve_attack(weapon, _aim_target)
+
+func _on_person_killed(target: Node) -> void:
+	if population != null and int(target.person_id) >= 0:
+		population.witness_crime(int(target.person_id), GameState.life.first_name)
+	var district: Dictionary = city.district_at_world(target.position)
+	CityState.add_news(GameState.life.city, GameState.life.day,
+		"A body was found in %s. The police look for a killer." % str(district.get("name", "the city")))
+	hud.show_message("A death", "Witnesses talk. The police and the paper know.", 3.5)
 
 func _update_crime_context() -> void:
 	var district: Dictionary = city.district_at_world(player.position)
@@ -514,6 +662,9 @@ func _apply_people() -> void:
 		var id := int(nearest[i]["id"])
 		var data: Dictionary = population.person(id)
 		if data.is_empty():
+			continue
+		if bool(npc.dead):
+			npc.visible = false
 			continue
 		if npc.person_id != id:
 			var home: Dictionary = city.buildings[int(data["home"])]

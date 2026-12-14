@@ -17,6 +17,7 @@ const Homes = preload("res://data/homes.gd")
 const ShopItems = preload("res://data/shop_items.gd")
 const Furniture = preload("res://data/furniture.gd")
 const WorkTasks = preload("res://data/work_tasks.gd")
+const Combat = preload("res://data/combat.gd")
 const CityState = preload("res://scripts/city_state.gd")
 
 const START_AGE := 8
@@ -240,6 +241,30 @@ var outside := true
 var forecast: Array = []
 var crime_context: Dictionary = {}
 
+# Piece 6: the weapon in the hand and the rounds in the pocket.
+var weapon_id := "fist"
+var ammo := {"bullet": 12, "shell": 6}
+var last_attack: Dictionary = {}
+
+# Piece 6: the full prison system. A sentence runs in real game days.
+var arrest_pending := false
+var arrest_charge := ""
+var arrest_witnesses := 0
+var arrest_resisted := false
+var bail_amount := 0
+var prison_total := 0
+var prison_served := 0
+var prison_behavior := 50
+var prison_parole := 0
+var prison_gang := ""
+var prison_visits: Array[String] = []
+var prison_last_visit_day := 0
+var prison_rival_took_job := false
+var prison_rival_took_home := false
+var prison_paroled := false
+var parole_until_day := 0
+var release_info: Dictionary = {}
+
 func _init() -> void:
 	_reset_stats()
 
@@ -366,6 +391,22 @@ func start(player_name: String, family_background: String) -> void:
 	outside = true
 	forecast = Weather.forecast(seed, day, weather)
 	crime_context = {}
+	weapon_id = "fist"
+	ammo = {"bullet": 12, "shell": 6}
+	last_attack = {}
+	_clear_arrest()
+	prison_total = 0
+	prison_served = 0
+	prison_behavior = 50
+	prison_parole = 0
+	prison_gang = ""
+	prison_visits.clear()
+	prison_last_visit_day = 0
+	prison_rival_took_job = false
+	prison_rival_took_home = false
+	prison_paroled = false
+	parole_until_day = 0
+	release_info = {}
 	city = {}
 	CityState.ensure(city)
 	Economy.ensure(city)
@@ -2753,8 +2794,11 @@ func prison_work_day() -> Dictionary:
 	if not in_prison:
 		return {"ok": false, "reason": "You are not in prison."}
 	prison_days -= 1
+	prison_served += 1
 	money += 25
 	add_stat("health", -1.0)
+	prison_behavior = clampi(prison_behavior + 6, 0, 100)
+	prison_parole = parole_chance()
 	if prison_days <= 0:
 		_release()
 		return {"ok": true, "released": true, "reason": "You worked your last day. You are free."}
@@ -2764,20 +2808,487 @@ func prison_rest_day() -> Dictionary:
 	if not in_prison:
 		return {"ok": false, "reason": "You are not in prison."}
 	prison_days -= 1
+	prison_served += 1
 	add_stat("health", 1.0)
+	prison_behavior = clampi(prison_behavior + 2, 0, 100)
+	prison_parole = parole_chance()
 	if prison_days <= 0:
 		_release()
 		return {"ok": true, "released": true, "reason": "You served your time. You are free."}
 	return {"ok": true, "released": false, "reason": "You rested in your cell."}
+
+# ---------------------------------------------------------------- arrest and court
+
+## The chance that the police make the stop. The wanted level and the
+## number of people who saw the crime both push it up.
+func arrest_chance() -> int:
+	return clampi(18 + wanted * 14 + arrest_witnesses * 8, 5, 95)
+
+func _clear_arrest() -> void:
+	arrest_pending = false
+	arrest_charge = ""
+	arrest_witnesses = 0
+	arrest_resisted = false
+	bail_amount = 0
+
+## A police officer stops you. Returns the stop with a real roll.
+func begin_arrest(crime_id: String = "", witnesses: int = 0,
+		rng: RandomNumberGenerator = null) -> Dictionary:
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.randomize()
+	var charge := crime_id if crime_id != "" else last_crime
+	if charge == "":
+		charge = "mug"
+	arrest_charge = charge
+	arrest_witnesses = maxi(0, witnesses)
+	arrest_resisted = false
+	chase_active = false
+	arrest_pending = true
+	bail_amount = 300 + 250 * Crime.severity(charge) + 200 * convictions
+	var chance := arrest_chance()
+	var roll := rng.randi_range(1, 100)
+	var stopped := roll <= chance
+	var crime := Crime.get_crime(charge)
+	add_log_line("The police stopped you for %s." % str(crime.get("name", "a crime")).to_lower())
+	return {
+		"ok": true, "stopped": stopped, "chance": chance, "roll": roll,
+		"charge": charge, "charge_name": str(crime.get("name", "A crime")),
+		"witnesses": arrest_witnesses, "bail": bail_amount,
+		"fine": Crime.fine(charge), "severity": Crime.severity(charge),
+	}
+
+## Resist the officer. A real roll against the arrest chance.
+func resist_arrest(rng: RandomNumberGenerator = null) -> Dictionary:
+	if not arrest_pending:
+		return {"ok": false, "reason": "No officer is holding you."}
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.randomize()
+	var chance := clampi(62 - wanted * 8 - arrest_witnesses * 5, 10, 70)
+	var roll := rng.randi_range(1, 100)
+	if roll <= chance:
+		_clear_arrest()
+		wanted = clampi(wanted + 1, 1, 5)
+		start_chase("resist")
+		add_log_line("You pushed past the officer and ran.")
+		return {"ok": true, "escaped": true, "chance": chance, "roll": roll,
+			"reason": "You broke free. The chase is on."}
+	arrest_resisted = true
+	add_log_line("You tried to resist arrest. It went badly.")
+	return {"ok": true, "escaped": false, "chance": chance, "roll": roll,
+		"reason": "The officer held you. This will cost you in court."}
+
+## Pay the fine at the roadside and walk away with no court.
+func pay_arrest_fine() -> Dictionary:
+	if not arrest_pending:
+		return {"ok": false, "reason": "No officer is holding you."}
+	var fine := Crime.fine(arrest_charge) * 2
+	if money < fine:
+		return {"ok": false, "reason": "You need $%d for the fine." % fine}
+	money -= fine
+	wanted = 0
+	last_crime = ""
+	_clear_arrest()
+	add_log_line("You paid a $%d fine at the roadside." % fine)
+	return {"ok": true, "fine": fine, "reason": "You paid $%d. No court today." % fine}
+
+## Go quietly to the court. The court screen comes next.
+func go_quietly() -> Dictionary:
+	if not arrest_pending:
+		return {"ok": false, "reason": "No officer is holding you."}
+	return {"ok": true, "reason": "You go with the officer to the court."}
+
+func lawyer_options() -> Array:
+	return [
+		{"id": "none", "name": "No lawyer", "fee": 0, "bonus": 0},
+		{"id": "cheap", "name": "Cheap lawyer", "fee": 150, "bonus": 10},
+		{"id": "good", "name": "Good lawyer", "fee": 400, "bonus": 25},
+	]
+
+func bail_available() -> bool:
+	return arrest_pending and bail_amount > 0 and money >= bail_amount
+
+## Pay bail before the trial and go home tonight.
+func pay_bail() -> Dictionary:
+	if not arrest_pending:
+		return {"ok": false, "reason": "You have no bail to pay."}
+	if bail_amount <= 0:
+		return {"ok": false, "reason": "The court set no bail."}
+	if money < bail_amount:
+		return {"ok": false, "reason": "You need $%d for bail." % bail_amount}
+	money -= bail_amount
+	wanted = 0
+	last_crime = ""
+	_clear_arrest()
+	add_log_line("You paid $%d bail and went home." % bail_amount)
+	return {"ok": true, "paid": bail_amount, "reason": "Bail paid. You are free until the trial date."}
+
+## The trial. The lawyer, the record and the resists all move the odds.
+func stand_trial(lawyer_id: String = "none", rng: RandomNumberGenerator = null) -> Dictionary:
+	if not arrest_pending and last_crime == "":
+		return {"ok": false, "reason": "There is no charge."}
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.randomize()
+	var charge := arrest_charge if arrest_charge != "" else last_crime
+	var option := {"fee": 0, "bonus": 0, "name": "No lawyer"}
+	for item in lawyer_options():
+		if str(item["id"]) == lawyer_id:
+			option = item
+	var fee := int(option["fee"])
+	if fee > 0 and money < fee:
+		return {"ok": false, "reason": "You need $%d for that lawyer." % fee}
+	money -= fee
+	var chance := Crime.verdict_base(charge, convictions) + int(option["bonus"])
+	if arrest_resisted:
+		chance -= 10
+	chance = clampi(chance, 5, 95)
+	var roll := rng.randi_range(1, 100)
+	var innocent := roll <= chance
+	wanted = 0
+	chase_active = false
+	if innocent:
+		_clear_arrest()
+		last_crime = ""
+		add_log_line("The court found you not guilty.")
+		return {"ok": true, "verdict": "not guilty", "chance": chance, "roll": roll,
+			"lawyer": lawyer_id, "fee": fee}
+	var fine := Crime.fine(charge)
+	money -= fine
+	var days := Crime.sentence_days(charge) + convictions + (2 if arrest_resisted else 0)
+	if record.has(charge):
+		days += 1
+	in_prison = true
+	prison_days = maxi(1, days)
+	prison_total = prison_days
+	prison_served = 0
+	prison_reason = charge
+	prison_behavior = 50
+	prison_gang = ""
+	prison_visits.clear()
+	prison_last_visit_day = 0
+	prison_rival_took_job = false
+	prison_rival_took_home = false
+	prison_paroled = false
+	prison_parole = parole_chance()
+	release_info = {}
+	if not record.has(charge):
+		record.append(charge)
+	convictions += 1
+	last_crime = charge
+	_clear_arrest()
+	arrest_charge = charge
+	add_reputation(-8)
+	add_log_line("The court found you guilty. %d days in prison." % prison_days)
+	add_moment("You went to prison for %d days." % prison_days)
+	return {"ok": true, "verdict": "guilty", "days": prison_days, "fine": fine,
+		"chance": chance, "roll": roll, "lawyer": lawyer_id, "fee": fee,
+		"charge": charge}
+
+func parole_chance() -> int:
+	var value := prison_behavior + prison_served * 2 - convictions * 5
+	if prison_gang != "":
+		value -= 15
+	return clampi(value, 0, 95)
+
+## One day of the sentence. Actions use this through advance_day.
+func _prison_day(rng: RandomNumberGenerator) -> Dictionary:
+	var summary := {"day": day, "earned": 0, "spent": 0, "lines": [], "prison": true}
+	day += 1
+	minutes = 7.0 * 60.0
+	prison_days = maxi(0, prison_days - 1)
+	prison_served += 1
+	set_need("energy", 90.0)
+	add_need("hunger", -8.0)
+	prison_behavior = clampi(prison_behavior + rng.randi_range(-2, 3), 0, 100)
+	_prison_rivals(rng, summary)
+	prison_parole = parole_chance()
+	summary["lines"].append("Prison day %d. %d days left." % [prison_served, prison_days])
+	summary["behavior"] = prison_behavior
+	summary["parole"] = prison_parole
+	if prison_days > 0 and prison_served >= 2 and prison_behavior >= 70 and rng.randf() * 100.0 < prison_parole / 3.0:
+		prison_paroled = true
+		prison_days = 0
+		summary["lines"].append("The parole board let you out early.")
+	if prison_days <= 0:
+		_release()
+		summary["released"] = true
+		summary["left"] = money
+	last_day = summary
+	return summary
+
+## A rival may use your absence to take your job or your home.
+func _prison_rivals(rng: RandomNumberGenerator, summary: Dictionary) -> void:
+	if not prison_rival_took_job and rng.randf() < 0.10:
+		prison_rival_took_job = true
+		if employed:
+			var old := job
+			employed = false
+			career_id = ""
+			salary = 0
+			job = "Unemployed"
+			shift_done = true
+			summary["lines"].append("A rival took your job as a %s." % old.to_lower())
+			add_log_line("You lost your job while you were inside.")
+	if not prison_rival_took_home and home_kind in ["flat", "house"] and rng.randf() < 0.05:
+		prison_rival_took_home = true
+		home_kind = "homeless"
+		home = "Homeless"
+		rent = 0
+		mortgage_left = 0
+		summary["lines"].append("You lost your home while you were inside.")
+		add_moment("You came out of prison with no home.")
+
+## Everything you can do inside: work, weights, study, eat, sleep, gang,
+## trade, or a chance to escape. Each action costs one day.
+func prison_action(kind: String, rng: RandomNumberGenerator = null) -> Dictionary:
+	if not in_prison:
+		return {"ok": false, "reason": "You are not in prison."}
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.randomize()
+	var text := ""
+	var special := ""
+	match kind:
+		"work":
+			money += 18
+			prison_behavior = mini(100, prison_behavior + 6)
+			text = "You worked in the workshop. +$18. Behaviour up."
+		"weights":
+			add_stat("fitness", 3.0)
+			prison_behavior = mini(100, prison_behavior + 2)
+			text = "You lifted weights in the yard. Fitness up."
+		"study":
+			add_stat("smarts", 2.5)
+			prison_behavior = mini(100, prison_behavior + 4)
+			text = "You studied in your cell. Smarts up."
+		"eat":
+			add_need("hunger", 30.0)
+			prison_behavior = mini(100, prison_behavior + 1)
+			text = "You ate in the canteen."
+		"sleep":
+			add_need("energy", 35.0)
+			text = "You slept on your bunk."
+		"gang_join":
+			if prison_gang != "":
+				return {"ok": false, "reason": "You are already with the %s gang." % prison_gang}
+			prison_gang = "yard"
+			prison_behavior = maxi(0, prison_behavior - 20)
+			text = "You joined the yard gang. The guards watch you now."
+		"gang_avoid":
+			if prison_gang == "":
+				text = "You kept to yourself."
+			else:
+				prison_gang = ""
+				text = "You left the gang and kept to yourself."
+			prison_behavior = mini(100, prison_behavior + 6)
+		"trade":
+			if stolen_goods.is_empty():
+				return {"ok": false, "reason": "You have nothing to trade."}
+			stolen_goods.pop_back()
+			money += 40
+			prison_behavior = maxi(0, prison_behavior - 4)
+			text = "You traded goods in the yard. +$40."
+		"escape":
+			var chance := clampi(12 + int(get_stat("fitness") / 10.0) - convictions * 3, 5, 60)
+			var roll := rng.randi_range(1, 100)
+			if roll <= chance:
+				wanted = 4
+				prison_paroled = false
+				prison_days = 0
+				_resisted_release()
+				return {"ok": true, "escaped": true, "chance": chance, "roll": roll,
+					"reason": "You climbed the fence and ran. The police want you.",
+					"days_left": 0, "behavior": prison_behavior}
+			prison_days += 6
+			prison_behavior = maxi(0, prison_behavior - 25)
+			special = "Caught at the fence. Five more days."
+			text = special
+		_:
+			return {"ok": false, "reason": "There is no such prison action."}
+	var summary: Dictionary = _prison_day(rng)
+	var result := {
+		"ok": true, "action": kind, "text": text, "reason": text,
+		"days_left": prison_days, "behavior": prison_behavior,
+		"parole": prison_parole, "released": bool(summary.get("released", false)),
+		"summary": summary,
+	}
+	return result
+
+## A partner or the family comes to visit. This keeps the bonds alive.
+func prison_visit(who: String = "") -> Dictionary:
+	if not in_prison:
+		return {"ok": false, "reason": "You are not in prison."}
+	if prison_last_visit_day == day:
+		return {"ok": false, "reason": "A visit already came today."}
+	var visitor := who
+	if visitor == "":
+		if not contacts.is_empty():
+			visitor = str(contacts[0]["name"])
+		else:
+			visitor = "Family"
+	prison_last_visit_day = day
+	if not prison_visits.has(visitor):
+		prison_visits.append(visitor)
+	add_stat("happiness", 6.0)
+	prison_behavior = mini(100, prison_behavior + 3)
+	for contact in contacts:
+		if str(contact["name"]) == visitor:
+			contact["friendship"] = mini(100, int(contact["friendship"]) + 4)
+	add_log_line("%s visited you in prison." % visitor)
+	return {"ok": true, "visitor": visitor, "friends": prison_visits.size(),
+		"reason": "%s visited you. You feel less alone." % visitor}
+
+func prison_summary() -> Dictionary:
+	return {
+		"days_left": prison_days, "days_served": prison_served,
+		"sentence": prison_total, "behavior": prison_behavior,
+		"parole": prison_parole, "gang": prison_gang,
+		"visits": prison_visits.duplicate(), "charge": prison_reason,
+	}
+
+func _resisted_release() -> void:
+	in_prison = false
+	chase_active = true
+	chase_time = 25.0
+	chase_crime = "escape"
+	prison_paroled = false
+	release_info = {
+		"escaped": true, "served": prison_served, "sentence": prison_total,
+		"money": money, "record": convictions, "paroled": false, "parole_days": 0,
+		"lost": _lost_while_inside(),
+	}
+	add_reputation(-12)
+	add_log_line("You escaped from prison.")
+	add_moment("You escaped from prison.")
+
+func _lost_while_inside() -> Array:
+	var lost: Array = []
+	if prison_rival_took_job:
+		lost.append("Your job")
+	if prison_rival_took_home:
+		lost.append("Your home")
+	if not lost.is_empty() and lost.size() == 1:
+		lost.append("Some savings")
+	return lost
 
 func _release() -> void:
 	in_prison = false
 	prison_days = 0
 	wanted = 0
 	chase_active = false
+	release_info = {
+		"escaped": false, "served": prison_served, "sentence": prison_total,
+		"money": money, "record": convictions, "paroled": prison_paroled,
+		"parole_days": 90 if prison_paroled else 0, "lost": _lost_while_inside(),
+	}
+	if prison_paroled:
+		parole_until_day = day + 90
 	add_reputation(-10)
 	add_log_line("You were released with a record.")
 	add_moment("You left prison with a record.")
+
+## A record makes trusted work and public office harder. This is the number.
+func record_penalty() -> int:
+	return convictions * 5
+
+# ---------------------------------------------------------------- combat
+
+func equip_assault(assault_id: String) -> Dictionary:
+	if not Combat.has(assault_id):
+		return {"ok": false, "reason": "There is no such weapon."}
+	weapon_id = assault_id
+	return {"ok": true, "weapon": assault_id, "name": Combat.name_of(assault_id)}
+
+func ammo_left(kind: String) -> int:
+	return int(ammo.get(kind, 0))
+
+func buy_ammo(kind: String, rounds: int = 6) -> Dictionary:
+	if not Combat.AMMO_PRICE.has(kind):
+		return {"ok": false, "reason": "There is no such ammo."}
+	var price := Combat.ammo_price(kind) * rounds
+	if money < price:
+		return {"ok": false, "reason": "You need $%d for %d %s." % [price, rounds, Combat.ammo_name(kind).to_lower()]}
+	money -= price
+	ammo[kind] = int(ammo.get(kind, 0)) + rounds
+	return {"ok": true, "price": price, "left": ammo_left(kind),
+		"reason": "You bought %d %s. You have %d." % [rounds, Combat.ammo_name(kind).to_lower(), ammo_left(kind)]}
+
+func can_strike(assault_id: String) -> String:
+	var assault := Combat.get_assault(assault_id)
+	if assault.is_empty():
+		return "There is no such weapon."
+	if in_prison:
+		return "You are in prison."
+	var kind := Combat.ammo_kind(assault_id)
+	if kind != "" and ammo_left(kind) <= 0:
+		return "No %s left. Buy more first." % Combat.ammo_name(kind).to_lower()
+	var cost := Combat.stamina_cost(assault_id)
+	if cost > 0.0 and get_need("energy") < cost:
+		return "You are too tired for this. It needs %d stamina." % int(cost)
+	return ""
+
+## One strike. The damage comes from the weapon at this distance only.
+func strike(assault_id: String, distance_px: float, target_name: String,
+		target_health: float, witnesses: int, rng: RandomNumberGenerator = null) -> Dictionary:
+	var block := can_strike(assault_id)
+	if block != "":
+		return {"ok": false, "reason": block}
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.randomize()
+	var assault := Combat.get_assault(assault_id)
+	var kind := Combat.ammo_kind(assault_id)
+	if kind != "" and ammo_left(kind) > 0:
+		ammo[kind] = ammo_left(kind) - 1
+	var cost := Combat.stamina_cost(assault_id)
+	if cost > 0.0:
+		add_need("energy", -cost)
+	var damage := Combat.damage_at(assault_id, distance_px)
+	var killed := target_health - damage <= 0.0
+	var noise := int(assault.get("noise", 2))
+	var crime_id := Combat.crime_for(assault_id)
+	last_crime = crime_id
+	var seen := witnesses > 0 or noise >= 9
+	var new_wanted := wanted
+	if seen:
+		new_wanted = clampi(wanted + (3 if killed else 1), 1, 5)
+		if killed:
+			add_reputation(-12)
+			city["public_mood"] = clampf(float(city.get("public_mood", 50.0)) - 6.0, 0.0, 100.0)
+			CityState.add_news(city, day, "%s was found dead. The police look for %s." % [target_name, first_name])
+		elif noise >= 9:
+			add_reputation(-4)
+			CityState.add_news(city, day, "Shots were heard near %s." % target_name)
+		wanted = new_wanted
+		chase_active = true
+		chase_time = 22.0 if killed else 14.0
+		chase_crime = crime_id
+	var result := {
+		"ok": true, "weapon": assault_id, "name": Combat.name_of(assault_id),
+		"damage": damage, "killed": killed, "target": target_name,
+		"noise": noise, "loud": bool(assault.get("loud", false)),
+		"crime": crime_id, "wanted": wanted, "seen": seen,
+		"witnesses": witnesses, "chase": chase_active,
+		"ammo_left": ammo_left(kind) if kind != "" else -1,
+		"stun": float(assault.get("stun", 0.0)), "roll": rng.randi_range(1, 100),
+	}
+	last_attack = result
+	if killed:
+		add_log_line("You killed %s with a %s." % [target_name, Combat.name_of(assault_id).to_lower()])
+		add_moment("You killed someone.")
+	else:
+		add_log_line("You hit %s for %d with a %s." % [target_name, int(round(damage)), Combat.name_of(assault_id).to_lower()])
+	return result
+
+## The player can be hurt too. Health is the same stat the HUD shows.
+func take_damage(amount: float, reason: String = "") -> void:
+	add_stat("health", -absf(amount))
+	if reason != "":
+		add_log_line(reason)
+	if get_stat("health") <= 0.0 and not dead:
+		die("Your injuries killed you.")
 
 ## The choice to leave crime behind.
 func go_straight() -> Dictionary:
@@ -2803,6 +3314,8 @@ func advance_day(rng: RandomNumberGenerator = null) -> Dictionary:
 	var summary := {"day": day, "earned": 0, "spent": 0, "lines": []}
 	if dead:
 		return summary
+	if in_prison:
+		return _prison_day(rng)
 	_end_shift_day(summary)
 	day += 1
 	minutes = 7.0 * 60.0
@@ -3228,6 +3741,26 @@ func to_dict() -> Dictionary:
 		"wetness": snappedf(wetness, 0.1),
 		"has_coat": has_coat,
 		"forecast": forecast.duplicate(),
+		"weapon_id": weapon_id,
+		"ammo": ammo.duplicate(),
+		"last_attack": last_attack.duplicate(true),
+		"arrest_pending": arrest_pending,
+		"arrest_charge": arrest_charge,
+		"arrest_witnesses": arrest_witnesses,
+		"arrest_resisted": arrest_resisted,
+		"bail_amount": bail_amount,
+		"prison_total": prison_total,
+		"prison_served": prison_served,
+		"prison_behavior": prison_behavior,
+		"prison_parole": prison_parole,
+		"prison_gang": prison_gang,
+		"prison_visits": prison_visits.duplicate(),
+		"prison_last_visit_day": prison_last_visit_day,
+		"prison_rival_took_job": prison_rival_took_job,
+		"prison_rival_took_home": prison_rival_took_home,
+		"prison_paroled": prison_paroled,
+		"parole_until_day": parole_until_day,
+		"release_info": release_info.duplicate(true),
 	}
 
 func from_dict(data: Dictionary) -> void:
@@ -3481,6 +4014,43 @@ func from_dict(data: Dictionary) -> void:
 		forecast.append(str(kind))
 	if forecast.is_empty():
 		forecast = Weather.forecast(seed, day, weather)
+	# Piece 6: the weapon, the ammo, the arrest and the prison.
+	weapon_id = str(data.get("weapon_id", "fist"))
+	if not Combat.has(weapon_id):
+		weapon_id = "fist"
+	ammo = {"bullet": 0, "shell": 0}
+	var saved_ammo: Variant = data.get("ammo", {})
+	if typeof(saved_ammo) == TYPE_DICTIONARY:
+		for ammo_key in ammo.keys():
+			if (saved_ammo as Dictionary).has(ammo_key):
+				ammo[ammo_key] = maxi(0, int((saved_ammo as Dictionary)[ammo_key]))
+	last_attack = {}
+	var saved_attack: Variant = data.get("last_attack", {})
+	if typeof(saved_attack) == TYPE_DICTIONARY:
+		last_attack = (saved_attack as Dictionary).duplicate(true)
+	_clear_arrest()
+	arrest_pending = bool(data.get("arrest_pending", false))
+	arrest_charge = str(data.get("arrest_charge", ""))
+	arrest_witnesses = int(data.get("arrest_witnesses", 0))
+	arrest_resisted = bool(data.get("arrest_resisted", false))
+	bail_amount = int(data.get("bail_amount", 0))
+	prison_total = int(data.get("prison_total", prison_days))
+	prison_served = int(data.get("prison_served", 0))
+	prison_behavior = clampi(int(data.get("prison_behavior", 50)), 0, 100)
+	prison_parole = clampi(int(data.get("prison_parole", 0)), 0, 95)
+	prison_gang = str(data.get("prison_gang", ""))
+	prison_visits.clear()
+	for visitor in data.get("prison_visits", []):
+		prison_visits.append(str(visitor))
+	prison_last_visit_day = int(data.get("prison_last_visit_day", 0))
+	prison_rival_took_job = bool(data.get("prison_rival_took_job", false))
+	prison_rival_took_home = bool(data.get("prison_rival_took_home", false))
+	prison_paroled = bool(data.get("prison_paroled", false))
+	parole_until_day = int(data.get("parole_until_day", 0))
+	release_info = {}
+	var saved_release: Variant = data.get("release_info", {})
+	if typeof(saved_release) == TYPE_DICTIONARY:
+		release_info = (saved_release as Dictionary).duplicate(true)
 	# Politics and the free market arrived in version 7.
 	goods_stock = {"bread": 0, "milk": 0, "coffee": 0, "tools": 0, "food": 0}
 	var saved_stock: Variant = data.get("goods_stock", {})

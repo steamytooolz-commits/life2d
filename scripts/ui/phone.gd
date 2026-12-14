@@ -18,6 +18,7 @@ const LifeModel = preload("res://scripts/life_model.gd")
 const Politics = preload("res://data/politics.gd")
 const Economy = preload("res://data/economy.gd")
 const WorkTasks = preload("res://data/work_tasks.gd")
+const Combat = preload("res://data/combat.gd")
 const TABS := ["Life", "Stats", "Money", "Bag", "People", "Calendar", "Tasks", "Awards", "News", "Jobs", "Gigs", "Street", "Politics", "Economy", "Dynasty", "Rivals", "Market", "Paper", "Settings"]
 
 class EconomyChart extends Control:
@@ -62,6 +63,8 @@ var _tab_buttons := {}
 var _job_notice := ""
 var _job_notice_good := true
 var _gig_offer: Dictionary = {}
+## The owner can switch the touch debug line on from Settings.
+var debug_touch := false
 
 func _ready() -> void:
 	layer = 25
@@ -814,6 +817,23 @@ func _show_news() -> void:
 		item.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 func _show_settings() -> void:
+	_label(_content, "Touch debug line", 16, Color("8d99a8"))
+	_label(_content, "Shows the last touch, the finger id, the move vector and the speed.", 16, Color("c9d1db"))
+	_button(_content, "Touch debug: %s" % ("ON" if debug_touch else "OFF"),
+		_toggle_touch_debug, Color("2f6d4a") if debug_touch else Color("2b333d"))
+	_label(_content, "Weapon in hand", 16, Color("8d99a8"))
+	for assault in Combat.all():
+		var assault_id := str(assault["id"])
+		var kind := Combat.ammo_kind(assault_id)
+		var text := "%s - %d damage" % [str(assault["name"]), int(assault["damage"])]
+		if kind != "":
+			text += ", ammo %d" % life.ammo_left(kind)
+		_button(_content, text, func() -> void: _equip(assault_id),
+			Color("6b3a3a") if str(life.weapon_id) == assault_id else Color("2b333d"))
+	_button(_content, "Buy 6 bullets ($%d)" % (Combat.ammo_price("bullet") * 6),
+		func() -> void: _buy_ammo("bullet"), Color("6b5a35"))
+	_button(_content, "Buy 6 shells ($%d)" % (Combat.ammo_price("shell") * 6),
+		func() -> void: _buy_ammo("shell"), Color("6b5a35"))
 	_label(_content, "Day length", 16, Color("8d99a8"))
 	for pair in [["short", "Short - 90 seconds"], ["normal", "Normal - 90 minutes"], ["long", "Long - 3 hours"]]:
 		var key: String = pair[0]
@@ -821,6 +841,21 @@ func _show_settings() -> void:
 		_button(_content, str(pair[1]), func() -> void: _set_day_length(key), color)
 	_button(_content, "Save the game now", _save_now, Color("2b333d"))
 	_label(_content, "The game saves by itself each morning.", 16, Color("8d99a8"))
+
+func _toggle_touch_debug() -> void:
+	debug_touch = not debug_touch
+	settings_changed.emit()
+	_select("Settings")
+
+func _equip(assault_id: String) -> void:
+	life.equip_assault(assault_id)
+	settings_changed.emit()
+	_select("Settings")
+
+func _buy_ammo(kind: String) -> void:
+	life.buy_ammo(kind, 6)
+	settings_changed.emit()
+	_select("Settings")
 
 func _set_day_length(key: String) -> void:
 	life.day_length = key

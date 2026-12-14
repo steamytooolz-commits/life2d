@@ -17,6 +17,12 @@ var life: RefCounted = null
 var uses_bus := false
 var person: Dictionary = {}
 var person_id := -1
+## Piece 6: a person can be hurt. The health bar is drawn above the head.
+var health := 100.0
+var max_health := 100.0
+var dead := false
+var stun_time := 0.0
+var _hurt_flash := 0.0
 var lines: Array[String] = [
 	"Nice day, is it not?",
 	"Good to see you.",
@@ -81,7 +87,32 @@ func setup(city_node: Node2D, home: Dictionary, work: Dictionary, leisure: Dicti
 		position = city.door_front(home)
 	queue_redraw()
 
+## Takes the damage of a weapon. Returns true when this person dies.
+func take_damage(amount: float, stun: float = 0.0) -> bool:
+	health = maxf(0.0, health - amount)
+	stun_time = maxf(stun_time, stun)
+	_hurt_flash = 0.45
+	if health <= 0.0:
+		dead = true
+		visible = false
+		_state = "inside"
+		_moving = false
+		queue_redraw()
+		return true
+	queue_redraw()
+	return false
+
 func _process(delta: float) -> void:
+	if dead:
+		visible = false
+		return
+	if _hurt_flash > 0.0:
+		_hurt_flash = maxf(0.0, _hurt_flash - delta)
+		queue_redraw()
+	if stun_time > 0.0:
+		stun_time = maxf(0.0, stun_time - delta)
+		queue_redraw()
+		return
 	if city == null or life == null:
 		return
 	var hour_value: int = life.hour()
@@ -208,3 +239,12 @@ func say_line() -> String:
 func _draw() -> void:
 	draw_circle(Vector2(0, -2), 6.0, Color(0, 0, 0, 0.20))
 	draw_rect(Rect2(Vector2(-4, -3), Vector2(8, 2)), Color(0, 0, 0, 0.12))
+	if dead or health >= max_health:
+		return
+	var ratio := clampf(health / max_health, 0.0, 1.0)
+	draw_rect(Rect2(Vector2(-11, -32), Vector2(22, 4)), Color(0, 0, 0, 0.6))
+	draw_rect(Rect2(Vector2(-11, -32), Vector2(22.0 * ratio, 4)),
+		Color(0.9, 0.28, 0.25) if ratio < 0.5 else Color(0.95, 0.72, 0.25))
+	if stun_time > 0.0:
+		var font := ThemeDB.fallback_font
+		draw_string(font, Vector2(-10, -36), "stunned", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("9fe3ff"))

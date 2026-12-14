@@ -9,6 +9,43 @@ signal skip_day_pressed
 signal action_pressed
 signal run_changed(value: bool)
 signal jump_pressed(hold: float)
+signal hit_pressed
+signal aim_changed(active: bool)
+
+class AimMarker extends Control:
+	var target := Vector2(-999, -999)
+	var target_name := ""
+	var target_hp := 0.0
+	var active := false
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	func set_target(pos: Vector2, who: String, hp: float) -> void:
+		target = pos
+		target_name = who
+		target_hp = hp
+		active = true
+		queue_redraw()
+
+	func clear_target() -> void:
+		active = false
+		queue_redraw()
+
+	func _draw() -> void:
+		if not active:
+			return
+		draw_arc(target, 18.0, 0.0, TAU, 28, Color(1.0, 0.35, 0.30, 0.95), 2.5, true)
+		draw_line(target + Vector2(-26, 0), target + Vector2(-10, 0), Color(1, 0.4, 0.35, 0.9), 2.0)
+		draw_line(target + Vector2(10, 0), target + Vector2(26, 0), Color(1, 0.4, 0.35, 0.9), 2.0)
+		draw_line(target + Vector2(0, -26), target + Vector2(0, -10), Color(1, 0.4, 0.35, 0.9), 2.0)
+		draw_line(target + Vector2(0, 10), target + Vector2(0, 26), Color(1, 0.4, 0.35, 0.9), 2.0)
+		var bar := Rect2(target + Vector2(-24, -36), Vector2(48, 5))
+		draw_rect(bar, Color(0, 0, 0, 0.6))
+		draw_rect(Rect2(bar.position, Vector2(48.0 * clampf(target_hp, 0.0, 1.0), 5)), Color(0.9, 0.3, 0.28, 0.95))
+		var font := ThemeDB.fallback_font
+		draw_string(font, target + Vector2(-40, -42), target_name, HORIZONTAL_ALIGNMENT_CENTER, 80, 12, Color("ffd9d4"))
 
 const StatBar = preload("res://scripts/ui/stat_bar.gd")
 const MinimapView = preload("res://scripts/ui/minimap_view.gd")
@@ -48,6 +85,10 @@ var _stamina: Control
 var _run_button: Button
 var _jump_holding := false
 var _jump_hold := 0.0
+var _hit_button: Button
+var _aim_button: Button
+var _combat_label: Label
+var marker: Control
 
 func _ready() -> void:
 	layer = 10
@@ -157,6 +198,7 @@ func _ready() -> void:
 	root.add_child(minimap)
 
 	_action = Button.new()
+	_action.name = "ActionButton"
 	_action.text = "Use"
 	_action.anchor_left = 1.0
 	_action.anchor_right = 1.0
@@ -172,6 +214,7 @@ func _ready() -> void:
 	root.add_child(_action)
 
 	var jump := Button.new()
+	jump.name = "JumpButton"
 	jump.text = "Jump"
 	jump.anchor_left = 1.0
 	jump.anchor_right = 1.0
@@ -204,6 +247,62 @@ func _ready() -> void:
 	_run_button.add_theme_font_size_override("font_size", 17)
 	_run_button.toggled.connect(func(value: bool) -> void: run_changed.emit(value))
 	root.add_child(_run_button)
+
+	# Piece 6: the fight buttons. HIT strikes, AIM holds a target then fires.
+	_hit_button = Button.new()
+	_hit_button.name = "HitButton"
+	_hit_button.text = "HIT"
+	_hit_button.anchor_left = 1.0
+	_hit_button.anchor_right = 1.0
+	_hit_button.anchor_top = 1.0
+	_hit_button.anchor_bottom = 1.0
+	_hit_button.offset_left = -86
+	_hit_button.offset_right = -14
+	_hit_button.offset_top = -160
+	_hit_button.offset_bottom = -88
+	_style_button(_hit_button, Color("8a3a3a"))
+	_hit_button.add_theme_font_size_override("font_size", 17)
+	_hit_button.pressed.connect(func() -> void: hit_pressed.emit())
+	root.add_child(_hit_button)
+
+	_aim_button = Button.new()
+	_aim_button.name = "AimButton"
+	_aim_button.text = "AIM"
+	_aim_button.toggle_mode = true
+	_aim_button.anchor_left = 1.0
+	_aim_button.anchor_right = 1.0
+	_aim_button.anchor_top = 1.0
+	_aim_button.anchor_bottom = 1.0
+	_aim_button.offset_left = -160
+	_aim_button.offset_right = -92
+	_aim_button.offset_top = -84
+	_aim_button.offset_bottom = -12
+	_style_button(_aim_button, Color("7a4a2a"))
+	_aim_button.add_theme_font_size_override("font_size", 17)
+	_aim_button.toggled.connect(func(value: bool) -> void:
+		_style_button(_aim_button, Color("c46a2a") if value else Color("7a4a2a"))
+		aim_changed.emit(value))
+	root.add_child(_aim_button)
+
+	_combat_label = Label.new()
+	_combat_label.anchor_left = 0.0
+	_combat_label.anchor_right = 0.0
+	_combat_label.anchor_top = 1.0
+	_combat_label.anchor_bottom = 1.0
+	_combat_label.offset_left = 6
+	_combat_label.offset_right = 232
+	_combat_label.offset_top = -104
+	_combat_label.offset_bottom = -84
+	_combat_label.add_theme_font_size_override("font_size", 16)
+	_combat_label.add_theme_color_override("font_color", Color("ffd9b0"))
+	_combat_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	_combat_label.add_theme_constant_override("outline_size", 4)
+	_combat_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_combat_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_combat_label)
+
+	marker = AimMarker.new()
+	root.add_child(marker)
 
 	_stamina = StatBar.new()
 	_stamina.anchor_left = 0.0
@@ -315,6 +414,27 @@ func refresh(life: RefCounted, speed: int) -> void:
 	for speed_value in _speed_buttons:
 		var active: bool = int(speed_value) == speed
 		_style_button(_speed_buttons[speed_value], Color("2f6d4a") if active else Color("2b333d"))
+	var weapon := "Fist"
+	var rounds := -1
+	if life.has_method("can_strike"):
+		var combat = load("res://data/combat.gd")
+		weapon = str(combat.name_of(str(life.weapon_id)))
+		var kind: String = str(combat.ammo_kind(str(life.weapon_id)))
+		if kind != "":
+			rounds = int(life.ammo_left(kind))
+	var combat_text := "HP %d  %s" % [int(round(life.get_stat("health"))), weapon]
+	if rounds >= 0:
+		combat_text += "  ammo %d" % rounds
+	_combat_label.text = combat_text
+
+func is_aiming() -> bool:
+	return _aim_button.button_pressed
+
+func set_target(world_pos: Vector2, who: String, hp_ratio: float) -> void:
+	marker.set_target(world_pos, who, hp_ratio)
+
+func clear_target() -> void:
+	marker.clear_target()
 
 func show_message(title: String, text: String, seconds: float = 4.0) -> void:
 	_toast_label.text = text if title.is_empty() else title + "\n" + text

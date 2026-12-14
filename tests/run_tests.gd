@@ -19,7 +19,9 @@ const Politics = preload("res://data/politics.gd")
 const ShopItems = preload("res://data/shop_items.gd")
 const Furniture = preload("res://data/furniture.gd")
 const WorkTasks = preload("res://data/work_tasks.gd")
+const Combat = preload("res://data/combat.gd")
 const TouchScript = preload("res://scripts/ui/touch_controls.gd")
+const HudScript = preload("res://scripts/ui/hud.gd")
 const TEST_SAVE := "user://test_life_save.json"
 
 var _passed := 0
@@ -117,6 +119,16 @@ func _init() -> void:
 	test_work_raise_and_sack()
 	test_every_job_has_task()
 	test_piece4e_save()
+	# Piece 6 tests. The phone touch test runs last, because it needs real frames.
+	test_combat_table()
+	test_strike_uses_weapon_damage()
+	test_ammo_and_stamina()
+	test_kill_raises_wanted()
+	test_arrest_chance_and_choices()
+	test_prison_flow()
+	test_prison_actions()
+	test_piece6_save()
+	await test_phone_touch_joystick()
 	print("Job types: %d" % JobCatalog.count())
 	print("Gig types: %d, gigs done in tests: %d" % [Gigs.KINDS.size(), _gig_total])
 	print("")
@@ -1755,6 +1767,398 @@ func test_touch_joystick() -> void:
 	controls._unhandled_input(release)
 	check(controls.get_vector() == Vector2.ZERO, "releasing the finger stops the joystick")
 	player.queue_free()
+
+# ---------------------------------------------------------------- piece 6
+
+func test_combat_table() -> void:
+	check(Combat.count() == 6, "there are six assaults")
+	var expected := {
+		"fist": [5.0, 1.0, "assault", 2],
+		"knife": [15.0, 1.0, "assault", 3],
+		"bat": [12.0, 1.5, "assault", 5],
+		"pistol": [25.0, 6.0, "shooting", 9],
+		"shotgun": [40.0, 3.5, "shooting", 10],
+		"rifle": [35.0, 10.0, "shooting", 9],
+	}
+	for assault_id in expected:
+		var row: Array = expected[assault_id]
+		check(Combat.has(str(assault_id)), "%s exists" % assault_id)
+		check(is_equal_approx(float(Combat.get_assault(str(assault_id))["damage"]), float(row[0])),
+			"%s has its own damage" % assault_id)
+		check(is_equal_approx(Combat.range_tiles(str(assault_id)), float(row[1])),
+			"%s has its own reach" % assault_id)
+		check(Combat.crime_for(str(assault_id)) == str(row[2]), "%s has its own crime" % assault_id)
+		check(int(Combat.get_assault(str(assault_id))["noise"]) == int(row[3]),
+			"%s has its own noise" % assault_id)
+		check(Combat.cooldown(str(assault_id)) > 0.0, "%s has a cooldown" % assault_id)
+	var knife_ammo := Combat.ammo_kind("knife")
+	check(knife_ammo == "", "the knife needs no ammo")
+	check(Combat.ammo_kind("pistol") == "bullet", "the pistol uses bullets")
+	check(Combat.ammo_kind("shotgun") == "shell", "the shotgun uses shells")
+	check(is_equal_approx(Combat.stamina_cost("bat"), 2.0), "the bat costs 2 stamina")
+	check(Combat.get_assault("bat")["stun"] > 0.0, "the bat can stun")
+	check(Combat.get_assault("shotgun")["loud"], "the shotgun is loud")
+	check(is_equal_approx(Combat.damage_at("shotgun", Combat.TILE), 40.0), "the shotgun hits 40 up close")
+	check(Combat.damage_at("shotgun", Combat.TILE * 3.0) < 40.0, "the shotgun loses damage far away")
+	check(is_equal_approx(Combat.damage_at("rifle", Combat.TILE * 9.0), 35.0), "the rifle keeps 35 at range")
+
+func test_strike_uses_weapon_damage() -> void:
+	var life := _new_life()
+	life.age = 20
+	life.set_need("energy", 100.0)
+	var before: float = life.get_need("energy")
+	var result: Dictionary = life.strike("knife", 10.0, "Anna", 100.0, 0, _rng(5))
+	check(bool(result["ok"]), "the knife strike works")
+	check(is_equal_approx(float(result["damage"]), 15.0), "the knife damage comes from the table")
+	check(is_equal_approx(life.get_need("energy"), before - 1.0), "the knife spends one stamina")
+	check(int(life.wanted) == 0, "a quiet knife hit with no witness brings no wanted level")
+	var fist: Dictionary = life.strike("fist", 10.0, "Anna", 100.0, 0, _rng(6))
+	check(is_equal_approx(float(fist["damage"]), 5.0), "the fist damage comes from the table")
+	check(not bool(fist["seen"]), "the fist is quiet")
+	var bat: Dictionary = life.strike("bat", 10.0, "Anna", 100.0, 0, _rng(7))
+	check(is_equal_approx(float(bat["damage"]), 12.0), "the bat damage comes from the table")
+	check(float(bat["stun"]) > 0.0, "the bat carries its stun")
+	life.equip_assault("rifle")
+	check(str(life.weapon_id) == "rifle", "a weapon can be held")
+
+func test_ammo_and_stamina() -> void:
+	var life := _new_life()
+	life.age = 20
+	life.money = 1000
+	life.ammo["bullet"] = 0
+	check(life.can_strike("pistol") != "", "a gun with no bullets cannot fire")
+	var bought: Dictionary = life.buy_ammo("bullet", 6)
+	check(bool(bought["ok"]), "ammo can be bought")
+	check(life.ammo_left("bullet") == 6, "the bullets are in the pocket")
+	var shot: Dictionary = life.strike("pistol", 60.0, "Anna", 100.0, 0, _rng(8))
+	check(bool(shot["ok"]), "the pistol fires with ammo")
+	check(int(shot["ammo_left"]) == 5, "one shot uses one bullet")
+	check(int(shot["wanted"]) >= 1, "a loud shot puts you on the wanted list")
+	check(bool(shot["chase"]), "a loud shot starts a chase")
+	life.set_need("energy", 0.0)
+	check(life.can_strike("knife") != "", "no stamina means no knife")
+	check(bool(life.strike("fist", 5.0, "Anna", 100.0, 0, _rng(9))["ok"]), "the fist needs no stamina")
+
+func test_kill_raises_wanted() -> void:
+	var life := _new_life()
+	life.age = 20
+	life.money = 1000
+	life.ammo["bullet"] = 5
+	var rep_before: int = life.reputation
+	var wanted_before: int = life.wanted
+	var result: Dictionary = life.strike("pistol", 40.0, "Anna", 20.0, 1, _rng(4))
+	check(bool(result["killed"]), "a killing blow kills")
+	check(int(life.wanted) > wanted_before, "a kill raises the wanted level")
+	check(int(life.wanted) >= 1, "a kill puts a wanted level on you")
+	check(life.reputation < rep_before, "a kill costs reputation")
+	check(bool(life.chase_active), "the police chase a killer")
+	var news: Array = life.city.get("news", [])
+	check(not news.is_empty(), "the paper writes about the death")
+	if not news.is_empty():
+		check(str(news[news.size() - 1]).contains("dead"), "the news line says a body was found")
+	check(float(life.city.get("public_mood", 50.0)) < 50.0, "public approval falls after a kill")
+
+func test_arrest_chance_and_choices() -> void:
+	var life := _new_life()
+	life.age = 20
+	life.money = 2000
+	life.wanted = 0
+	life.crime_context = {"witnesses": 0}
+	var low: int = life.arrest_chance()
+	life.wanted = 4
+	life.crime_context = {"witnesses": 3}
+	var high: int = life.arrest_chance()
+	check(high > low, "more wanted level and more witnesses raise the arrest chance")
+	life.last_crime = "mug"
+	var stop: Dictionary = life.begin_arrest("mug", 2, _rng(12))
+	check(bool(stop["ok"]), "an officer can stop you")
+	check(life.arrest_pending, "the arrest is open")
+	check(int(stop["bail"]) > 0, "the court sets a bail")
+	check(str(stop["charge_name"]) != "", "the charge has a name")
+	var fine: int = int(stop["fine"]) * 2
+	var money_before: int = life.money
+	var paid: Dictionary = life.pay_arrest_fine()
+	check(bool(paid["ok"]), "the roadside fine can be paid")
+	check(life.money == money_before - fine, "the fine takes the money")
+	check(not life.arrest_pending, "paying the fine ends the arrest")
+	check(int(life.wanted) == 0, "paying the fine clears the wanted level")
+	var second := _new_life()
+	second.age = 20
+	second.last_crime = "mug"
+	second.begin_arrest("mug", 1, _rng(13))
+	var bail: int = second.bail_amount
+	second.money = bail + 10
+	var bail_result: Dictionary = second.pay_bail()
+	check(bool(bail_result["ok"]), "bail can be paid")
+	check(second.money == 10, "bail costs the set amount")
+	check(not second.arrest_pending, "bail ends the arrest")
+
+func test_prison_flow() -> void:
+	var life := _new_life()
+	life.age = 20
+	life.money = 5000
+	life.wanted = 3
+	life.last_crime = "burgle"
+	life.contacts.append({"name": "Ruth", "job": "Nurse", "home": "Flat", "friendship": 40})
+	var stop: Dictionary = life.begin_arrest("burgle", 2, _rng(21))
+	check(bool(stop["stopped"]), "the officer makes the stop")
+	life.go_quietly()
+	var verdict: Dictionary = {}
+	var seed_value := 1
+	while seed_value < 60:
+		verdict = life.stand_trial("none", _rng(seed_value))
+		if bool(verdict.get("ok", false)) and str(verdict.get("verdict", "")) == "guilty":
+			break
+		seed_value += 1
+	check(life.in_prison, "a guilty verdict puts you in prison")
+	check(life.prison_days > 0, "the sentence has days")
+	check(life.prison_total == life.prison_days, "the sentence length is kept")
+	check(life.prison_behavior == 50, "you start with normal behaviour")
+	check(not life.arrest_pending, "the arrest is closed after the trial")
+	print("Prison: guilty of %s, %d days" % [str(verdict.get("charge", "")), int(life.prison_days)])
+	var guard := 0
+	while life.in_prison and guard < 60:
+		guard += 1
+		life.prison_action("work", _rng(guard))
+	check(not life.in_prison, "the sentence ends and you are released")
+	check(life.prison_served > 0, "the days you served are counted")
+	check(not life.release_info.is_empty(), "there is a release report")
+	check(int(life.release_info.get("served", 0)) == life.prison_served, "the report has the days served")
+	check(int(life.convictions) >= 1, "the record keeps the conviction")
+	check(int(life.wanted) == 0, "prison clears the wanted level")
+	print("Prison: served %d days, record %d, money $%d" % [int(life.prison_served), int(life.convictions), int(life.money)])
+	check(life.job_gate_reason("nurse") != "", "a record blocks a trusted job after release")
+
+func test_prison_actions() -> void:
+	var life := _new_life()
+	life.age = 20
+	life.in_prison = true
+	life.prison_days = 10
+	life.prison_total = 10
+	life.prison_reason = "mug"
+	life.prison_behavior = 50
+	var days_before: int = life.prison_days
+	var money_before: int = life.money
+	life.prison_action("work", _rng(31))
+	check(life.prison_days == days_before - 1, "a prison action costs a day")
+	check(life.money == money_before + 18, "prison work pays a little")
+	var fitness_before: float = life.get_stat("fitness")
+	life.prison_action("weights", _rng(32))
+	check(life.get_stat("fitness") > fitness_before, "weights raise Fitness")
+	var smarts_before: float = life.get_stat("smarts")
+	life.prison_action("study", _rng(33))
+	check(life.get_stat("smarts") > smarts_before, "study raises Smarts")
+	var behaviour_before: int = life.prison_behavior
+	life.prison_action("gang_join", _rng(34))
+	check(life.prison_gang != "", "you can join a gang")
+	check(life.prison_behavior < behaviour_before, "joining a gang hurts behaviour")
+	check(life.parole_chance() < 50, "a gang lowers the parole chance")
+	life.prison_action("gang_avoid", _rng(35))
+	check(life.prison_gang == "", "you can avoid the gang")
+	life.stolen_goods.append("Stolen goods")
+	var trade_money: int = life.money
+	life.prison_action("trade", _rng(36))
+	check(life.money == trade_money + 40, "goods can be traded inside")
+	var visit: Dictionary = life.prison_visit("Ruth")
+	check(bool(visit["ok"]), "a visit is possible")
+	check(life.prison_visits.has("Ruth"), "the visit is remembered")
+	check(not bool(life.prison_visit("Ruth")["ok"]), "only one visit a day")
+	life.prison_behavior = 100
+	life.prison_served = 6
+	check(life.parole_chance() > 50, "good behaviour raises the parole chance")
+	life.prison_days = 30
+	life.prison_behavior = 10
+	var escape_ok := false
+	var escape_day_gain := false
+	var before_days: int = life.prison_days
+	for escape_seed in range(1, 40):
+		var result: Dictionary = life.prison_action("escape", _rng(escape_seed))
+		if bool(result.get("escaped", false)):
+			escape_ok = true
+			break
+		if life.prison_days > before_days:
+			escape_day_gain = true
+		before_days = life.prison_days
+	check(escape_ok or escape_day_gain, "an escape either works or adds days")
+	if escape_ok:
+		check(int(life.wanted) == 4, "an escaped prisoner is wanted")
+		check(not life.in_prison, "an escape ends the sentence")
+
+func test_piece6_save() -> void:
+	var life := _new_life()
+	life.age = 20
+	life.weapon_id = "shotgun"
+	life.ammo["shell"] = 3
+	life.arrest_pending = true
+	life.arrest_charge = "mug"
+	life.arrest_witnesses = 2
+	life.bail_amount = 800
+	life.in_prison = true
+	life.prison_days = 6
+	life.prison_total = 9
+	life.prison_served = 3
+	life.prison_behavior = 71
+	life.prison_parole = 55
+	life.prison_gang = "yard"
+	life.prison_visits.append("Ruth")
+	life.parole_until_day = 42
+	check(life.save_to(TEST_SAVE), "a piece 6 save is written")
+	var loaded := LifeModel.load_from(TEST_SAVE)
+	check(loaded != null, "a piece 6 save loads")
+	if loaded != null:
+		check(str(loaded.weapon_id) == "shotgun", "the weapon survives the save")
+		check(loaded.ammo_left("shell") == 3, "the ammo survives the save")
+		check(loaded.arrest_pending and str(loaded.arrest_charge) == "mug", "the arrest survives the save")
+		check(loaded.bail_amount == 800, "the bail survives the save")
+		check(loaded.in_prison and loaded.prison_days == 6, "the prison days survive the save")
+		check(loaded.prison_total == 9 and loaded.prison_served == 3, "the sentence survives the save")
+		check(loaded.prison_behavior == 71 and loaded.prison_parole == 55, "behaviour and parole survive")
+		check(loaded.prison_gang == "yard", "the gang survives the save")
+		check(loaded.prison_visits.has("Ruth"), "the visits survive the save")
+		check(loaded.parole_until_day == 42, "the parole date survives the save")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+	# A piece 5 save has none of the new fields and must still load.
+	var old := _new_life()
+	old.age = 24
+	var data: Dictionary = old.to_dict()
+	data["version"] = 7
+	for key in ["weapon_id", "ammo", "last_attack", "arrest_pending", "arrest_charge",
+			"prison_total", "prison_served", "prison_behavior", "prison_parole",
+			"prison_gang", "prison_visits", "release_info", "bail_amount"]:
+		data.erase(key)
+	var file := FileAccess.open(TEST_SAVE, FileAccess.WRITE)
+	file.store_string(JSON.stringify(data))
+	file.close()
+	var migrated := LifeModel.load_from(TEST_SAVE)
+	check(migrated != null, "a version 7 save still loads")
+	if migrated != null:
+		check(str(migrated.weapon_id) == "fist", "an old save starts with the fist")
+		check(migrated.ammo_left("bullet") == 0, "an old save starts with no bullets")
+		check(not migrated.in_prison, "an old save is not in prison")
+		check(migrated.prison_behavior == 50, "an old save gets normal behaviour")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE))
+
+## A real phone path: a 1600x720 window with design-size stretching, screen
+## pixels pushed through the window, and the player driven by the stick.
+func test_phone_touch_joystick() -> void:
+	var win := Window.new()
+	win.size = Vector2i(1600, 720)
+	win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+	win.content_scale_size = Vector2i(568, 320)
+	root.add_child(win)
+	var touch_layer := CanvasLayer.new()
+	touch_layer.layer = 50
+	win.add_child(touch_layer)
+	var controls = TouchScript.new()
+	touch_layer.add_child(controls)
+	var hud_layer := CanvasLayer.new()
+	hud_layer.layer = 10
+	win.add_child(hud_layer)
+	var hud = HudScript.new()
+	hud_layer.add_child(hud)
+	var jumped := [false]
+	var used := [false]
+	hud.jump_pressed.connect(func(_hold: float) -> void: jumped[0] = true)
+	hud.action_pressed.connect(func() -> void: used[0] = true)
+	await process_frame
+	var view: Vector2 = win.get_visible_rect().size
+	var shift: Vector2 = win.get_final_transform().get_scale()
+	print("Phone screen 1600x720: viewport %d x %d, scale %.3f" % [int(view.x), int(view.y), shift.x])
+	check(is_equal_approx(view.x, 711.0), "a 1600x720 phone gives a 711 wide viewport")
+	check(absf(shift.x - 2.25) < 0.01, "the phone scale is 2.25")
+	var player = load("res://scripts/player.gd").new()
+	root.add_child(player)
+	player.set_process(false)
+	# One: a thumb on the left half. The base floats under the finger.
+	_push_touch(win, 0, Vector2(150, 600), true)
+	check(controls.is_joy_active(), "a phone touch starts the stick")
+	check(int(controls.get_finger()) == 0, "the stick tracks the real finger id")
+	_push_drag(win, 0, Vector2(400, 600))
+	check(controls.get_vector().x > 0.9, "a phone thumb drag gives a right vector")
+	var start: Vector2 = player.position
+	player.input_vector = controls.get_vector()
+	for i in range(30):
+		player._process(1.0 / 60.0)
+	var moved: float = player.position.distance_to(start)
+	print("Touch 1 (floating stick): finger 0, screen (150,600) to (400,600), moved %.1f px" % moved)
+	check(moved > 10.0, "the player moves from the phone touch")
+	# Two: a drag that starts far from the stick still walks.
+	_push_touch(win, 0, Vector2(400, 600), false)
+	check(not controls.is_joy_active(), "lifting the finger stops the stick")
+	_push_touch(win, 0, Vector2(700, 300), true)
+	_push_drag(win, 0, Vector2(900, 300))
+	check(controls.get_vector().x > 0.9, "a drag outside the stick base still walks")
+	var start_two: Vector2 = player.position
+	player.input_vector = controls.get_vector()
+	for i in range(30):
+		player._process(1.0 / 60.0)
+	var moved_two: float = player.position.distance_to(start_two)
+	print("Touch 2 (drag fallback): finger 0, screen (700,300) to (900,300), moved %.1f px" % moved_two)
+	check(moved_two > 10.0, "the fallback drag moves the player")
+	# Three: a second finger presses Jump and Use while the stick moves.
+	var jump_rect: Rect2 = (hud.get_node("HudRoot/JumpButton") as Control).get_global_rect()
+	var use_rect: Rect2 = (hud.get_node("HudRoot/ActionButton") as Control).get_global_rect()
+	_push_touch(win, 1, jump_rect.get_center() * shift.x, true)
+	_push_touch(win, 1, jump_rect.get_center() * shift.x, false)
+	_push_touch(win, 2, use_rect.get_center() * shift.x, true)
+	_push_touch(win, 2, use_rect.get_center() * shift.x, false)
+	check(jumped[0], "Jump works when a second finger presses it")
+	check(used[0], "Use works when a second finger presses it")
+	check(controls.get_vector().x > 0.9, "the second finger does not steal the stick")
+	check(int(controls.get_finger()) == 0, "the stick keeps its own finger")
+	_push_touch(win, 0, Vector2(900, 300), false)
+	check(controls.get_vector() == Vector2.ZERO, "lifting the stick finger stops the player")
+	check(controls.to_local_point(Vector2(1600, 720)) != Vector2(1600, 720),
+		"a raw phone pixel outside the viewport is converted")
+	player.queue_free()
+	win.queue_free()
+	# A second phone shape: 2340x1080 with the same design size.
+	var tall := Window.new()
+	tall.size = Vector2i(2340, 1080)
+	tall.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	tall.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+	tall.content_scale_size = Vector2i(568, 320)
+	root.add_child(tall)
+	var tall_layer := CanvasLayer.new()
+	tall_layer.layer = 50
+	tall.add_child(tall_layer)
+	var tall_stick = TouchScript.new()
+	tall_layer.add_child(tall_stick)
+	await process_frame
+	var tall_view: Vector2 = tall.get_visible_rect().size
+	var tall_scale: float = tall.get_final_transform().get_scale().x
+	print("Phone screen 2340x1080: viewport %d x %d, scale %.3f" % [int(tall_view.x), int(tall_view.y), tall_scale])
+	check(absf(tall_view.x - 693.33) < 1.0, "a 2340x1080 phone gives a 693 wide viewport")
+	check(absf(tall_scale - 3.375) < 0.01, "the tall phone scale is 3.375")
+	_push_touch(tall, 0, Vector2(240, 900), true)
+	_push_drag(tall, 0, Vector2(500, 900))
+	check(tall_stick.get_vector().x > 0.9, "the tall phone phone also gives a right vector")
+	var tall_player = load("res://scripts/player.gd").new()
+	root.add_child(tall_player)
+	tall_player.set_process(false)
+	tall_player.input_vector = tall_stick.get_vector()
+	var tall_start: Vector2 = tall_player.position
+	for i in range(30):
+		tall_player._process(1.0 / 60.0)
+	var tall_moved: float = tall_player.position.distance_to(tall_start)
+	print("Touch 3 (2340x1080): finger 0, screen (240,900) to (500,900), moved %.1f px" % tall_moved)
+	check(tall_moved > 10.0, "the player moves on the tall phone too")
+	tall_player.queue_free()
+	tall.queue_free()
+
+func _push_touch(win: Window, index: int, pos: Vector2, pressed: bool) -> void:
+	var touch := InputEventScreenTouch.new()
+	touch.index = index
+	touch.position = pos
+	touch.pressed = pressed
+	win.push_input(touch)
+
+func _push_drag(win: Window, index: int, pos: Vector2) -> void:
+	var drag := InputEventScreenDrag.new()
+	drag.index = index
+	drag.position = pos
+	win.push_input(drag)
 
 func test_politics_votes_and_rivals() -> void:
 	var life := _political_life()
